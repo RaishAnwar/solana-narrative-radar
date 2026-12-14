@@ -488,5 +488,21 @@ if (typeof document !== "undefined") {
     }
   });
   main(false);
+  // Auto-refresh every 60s (visible tab only) so the radar stays live
+  // without hammering the free API. Countdown shown in the controls.
+  const AUTO_SECONDS = 60;
+  let countdown = AUTO_SECONDS;
+  const autoEl = document.getElementById("autoRefresh");
+  setInterval(() => {
+    if (document.hidden) return; // pause while tab is in background
+    if (loading) { if (autoEl) autoEl.textContent = "Auto-refresh on · updating…"; return; }
+    countdown -= 1;
+    if (countdown <= 0) {
+      countdown = AUTO_SECONDS;
+      main(true);
+    }
+    if (autoEl) autoEl.textContent = `Auto-refresh on · next update in ${countdown}s`;
+  }, 1000);
+  document.getElementById("refresh").addEventListener("click", () => { countdown = AUTO_SECONDS; });
 }
 if (typeof module !== "undefined") module.exports = { analyse, buildNote, isExcluded, sectorOf, fmtUsd, fmtPrice, fmtPct, SECTOR_MAP };
