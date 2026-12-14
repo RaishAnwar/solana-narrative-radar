@@ -64,7 +64,7 @@ const EXCLUDE_IDS = new Set([
   "matrixdock-gold", "societe-generale-forge-eurcv", "ethena-staked-usde", "wrappedm-by-m0",
   "hastra-wrapped-ylds", "wrapped-savings-rusd", "re-protocol-reusd", "omnibridge-bridged-zcash-solana"
 ]);
-const EXCLUDE_PATTERNS = [/xstock/, /tokenized-stock/, /tokenized-etf/, /-usd$.*stable/];
+const EXCLUDE_PATTERNS = [/xstock/, /tokenized-stock/, /tokenized-etf/, /-usd.*stable/, /stable.*-usd/];
 
 const GLOBAL_SECTORS = [
   { label: "DePIN", categoryId: "depin", sector: "DePIN" },
@@ -90,12 +90,13 @@ function isExcluded(coin) {
   return !!coin && (EXCLUDE_IDS.has(coin.id) || EXCLUDE_PATTERNS.some((re) => re.test(String(coin.id || ""))));
 }
 function sectorOf(coin) {
+  if (!coin) return "Other Solana";
   if (coin.id === "solana") return "SOL (benchmark)";
   return SECTOR_MAP[coin.id] || "Other Solana";
 }
 function weightedChange(coins, field) {
   let n = 0, d = 0;
-  for (const c of coins) {
+  for (const c of Array.isArray(coins) ? coins : []) {
     const v = num(c[field]), m = num(c.market_cap);
     if (v !== null && m > 0) { n += v * m; d += m; }
   }
@@ -108,13 +109,13 @@ function sectorSpark(coins) {
     .filter((s) => s.m > 0 && Array.isArray(s.p) && s.p.length >= 100 && num(s.p[0]) > 0);
   if (!series.length) return null;
   const len = Math.min(...series.map((s) => s.p.length));
-  const totalM = series.reduce((s, x) => s + x.m, 0);
   const out = [];
   for (let i = 0; i < len; i++) {
     let v = 0, w = 0;
     for (const s of series) {
       const p = num(s.p[s.p.length - len + i]);
-      if (p !== null) { v += (p / s.p[s.p.length - len]) * s.m; w += s.m; }
+      const base = num(s.p[s.p.length - len]);
+      if (p !== null && base > 0) { v += (p / base) * s.m; w += s.m; }
     }
     out.push(w ? (v / w) * 100 : null);
   }
@@ -162,7 +163,8 @@ function analyse(coins) {
     breadth: withChange.length ? (greenAll / withChange.length) * 100 : null,
     breadthCount: [greenAll, withChange.length],
     volume: universe.reduce((s, c) => s + (num(c.total_volume) || 0), 0),
-    excludedCount: list.length - universe.length
+    excludedCount: list.filter((c) => c && isExcluded(c)).length,
+    droppedCount: list.length - universe.length - list.filter((c) => c && isExcluded(c)).length
   };
 }
 function buildNote(a, when) {
@@ -283,12 +285,22 @@ function scatterSvg(sectors) {
 async function cgFetch(path, apiKey) {
   const headers = apiKey ? { "x-cg-demo-api-key": apiKey } : {};
   let res;
-  try { res = await fetch(API + path, { headers }); }
-  catch (_) { throw new Error("Network error reaching CoinGecko. Check your connection and retry."); }
-  if (res.status === 429) throw new Error("CoinGecko rate limit hit (HTTP 429). Add a free demo API key above, or wait a minute and retry.");
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 15000) : null;
+  try { res = await fetch(API + path, { headers, signal: ctrl?.signal }); }
+  catch (e) {
+    if (e?.name === "AbortError") throw new Error("CoinGecko took too long to respond (15s timeout). Retry in a moment.");
+    throw new Error("Network error reaching CoinGecko. Check your connection and retry.");
+  } finally { if (timer) clearTimeout(timer); }
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers?.get?.("Retry-After"));
+    const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? ` Retry after about ${Math.ceil(retryAfter)}s.` : "";
+    throw new Error(`CoinGecko rate limit hit (HTTP 429). Add a free demo API key above, or wait a minute and retry.${wait}`);
+  }
   if (res.status === 401 || res.status === 403) throw new Error(`CoinGecko rejected the request (HTTP ${res.status}) — the demo API key may be invalid. Clear it or paste a valid free key.`);
   if (!res.ok) throw new Error(`CoinGecko API error HTTP ${res.status}. Retry in a moment.`);
-  return res.json();
+  try { return await res.json(); }
+  catch (_) { throw new Error("CoinGecko returned an unreadable response. Retry in a moment."); }
 }
 
 async function loadData(apiKey, force) {
@@ -314,7 +326,11 @@ async function loadData(apiKey, force) {
   });
   if (!Array.isArray(data.coins) || !data.coins.length)
     throw data.coinsError || new Error("CoinGecko returned no Solana market data. Retry in a moment.");
-  if (!Array.isArray(data.categories)) { data.categories = []; if (!data.warnings.length) data.warnings.push("Global sector comparison unavailable."); }
+  if (!Array.isArray(data.categories)) { data.categories = []; data.warnings.push("Global sector comparison unavailable: unexpected response shape."); }
+  if (data.trending !== undefined && !Array.isArray(data.trending?.coins)) {
+    data.trending = undefined;
+    data.warnings.push("Trending unavailable: unexpected response shape.");
+  }
   try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data: { ...data, coinsError: undefined } })); } catch (_) {}
   return data;
 }
@@ -345,7 +361,7 @@ function render(data) {
     warnings.push(`This snapshot is ${ageText(data.cachedAt)} — numbers may have moved. Refresh for live data.`);
   if (warnings.length) {
     partial.classList.remove("hidden");
-    partial.innerHTML = `<strong>Partial data:</strong> ${warnings.map(esc).join(" ")} Everything else on this page is live/computed as labelled.`;
+    partial.innerHTML = `<strong>Partial data:</strong> ${warnings.map(esc).join(" ")} ${data.cachedAt ? "Figures below are from the cached snapshot labelled above." : "Everything else on this page is live/computed as labelled."}`;
   } else partial.classList.add("hidden");
 
   const ranked = a.sectors.filter((s) => s.name !== "SOL (benchmark)" && s.score !== null);
@@ -361,7 +377,7 @@ function render(data) {
       <div class="delta"><span class="${cls(a.sol?.price_change_percentage_24h_in_currency)}">${fmtPct(a.sol?.price_change_percentage_24h_in_currency)} 24h</span> · <span class="${cls(a.sol?.price_change_percentage_7d_in_currency)}">${fmtPct(a.sol?.price_change_percentage_7d_in_currency)} 7d</span></div></div>
       ${sparkSvg(solSpark, cls(a.sol?.price_change_percentage_7d_in_currency) === "neg" ? "#ff6b7a" : "#14f195", 110, 40)}</div></div>
     <div class="kpi card"><div class="label">Solana universe mcap</div><div class="value">${fmtUsd(a.total)}</div>
-      <div class="delta muted">${a.universe.length} coins · ${a.excludedCount} stables/wrapped excluded</div></div>
+      <div class="delta muted">${a.universe.length} coins · ${a.excludedCount} stables/wrapped excluded${a.droppedCount ? ` · ${a.droppedCount} without market cap dropped` : ""}</div></div>
     <div class="kpi card gauge-card"><div class="label">Breadth — coins green 24h</div>
       ${breadthGauge(a.breadth)}
       <div class="delta muted">${a.breadthCount[0]} of ${a.breadthCount[1]} coins with 24h data up today (${a.universe.length} tracked)</div></div>
@@ -454,7 +470,7 @@ function showSkeleton() {
 
 let loading = false;
 async function main(force) {
-  if (loading) return;
+  if (loading) return false;
   loading = true;
   const btn = document.getElementById("refresh");
   const input = document.getElementById("apiKey");
@@ -463,8 +479,10 @@ async function main(force) {
   btn.disabled = true; btn.textContent = "Fetching…";
   document.getElementById("status").textContent = "Fetching live CoinGecko data…";
   if (!document.querySelector("#sectors .sector:not(.skeleton)")) showSkeleton();
+  let ok = false;
   try {
     render(await loadData(apiKey, force));
+    ok = true;
   } catch (err) {
     const cached = readCache();
     if (cached) {
@@ -487,6 +505,7 @@ async function main(force) {
     loading = false;
     btn.disabled = false; btn.textContent = "↻ Refresh live data";
   }
+  return ok;
 }
 
 if (typeof document !== "undefined") {
@@ -521,10 +540,11 @@ if (typeof document !== "undefined") {
     countdown -= 1;
     if (countdown <= 0) {
       countdown = AUTO_SECONDS;
-      main(true);
+      // Back off after a failed cycle (e.g. 429) instead of retrying every 60s.
+      main(true).then((ok) => { if (!ok) countdown = Math.max(countdown, 300); });
     }
     if (autoEl) autoEl.textContent = `Auto-refresh on · next update in ${countdown}s`;
   }, 1000);
   document.getElementById("refresh").addEventListener("click", () => { countdown = AUTO_SECONDS; });
 }
-if (typeof module !== "undefined") module.exports = { analyse, buildNote, isExcluded, sectorOf, fmtUsd, fmtPrice, fmtPct, SECTOR_MAP };
+if (typeof module !== "undefined") module.exports = { analyse, buildNote, isExcluded, sectorOf, weightedChange, sectorSpark, esc, sparkSvg, fmtUsd, fmtPrice, fmtPct, fmtScore, SECTOR_MAP };

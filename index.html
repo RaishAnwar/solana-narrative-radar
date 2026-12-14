@@ -6,6 +6,12 @@
 <title>Solana Narrative Radar — where Solana money is rotating, live</title>
 <meta name="description" content="Which Solana sectors are gaining or losing share right now? Live CoinGecko data, rotation leaderboard, breadth gauge, Solana-vs-global comparison and an auto-written market note.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='none' stroke='%239945ff' stroke-width='7'/%3E%3Ccircle cx='50' cy='50' r='24' fill='none' stroke='%2314f195' stroke-width='7'/%3E%3Ccircle cx='50' cy='50' r='7' fill='%2314f195'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#070a13">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Solana Narrative Radar — where Solana money is rotating, live">
+<meta property="og:description" content="Live CoinGecko sector-rotation dashboard for the Solana ecosystem: leaderboard, breadth, Solana-vs-global gap and an auto-written market note.">
+<meta name="twitter:card" content="summary">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -15,7 +21,7 @@
     <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span> Live CoinGecko data · Solana ecosystem</p>
     <h1>Solana<br>Narrative <span class="grad">Radar</span></h1>
     <p class="sub">CoinGecko's Solana category is mostly stablecoins and wrapped assets — the real story is invisible. This radar strips the noise and shows <strong>where capital is actually rotating</strong> across DeFi, DePIN, AI, memecoins, RWA and payments. Right now, not yesterday.</p>
-    <div id="verdict" class="verdict" aria-live="polite">Scanning the ecosystem…</div>
+    <div id="verdict" class="verdict">Scanning the ecosystem…</div>
   </div>
   <div class="controls card">
     <label for="apiKey">CoinGecko demo API key <span class="hint">(optional · stays in your browser)</span></label>
@@ -23,6 +29,7 @@
     <button id="refresh" type="button">↻ Refresh live data</button>
     <p id="status" class="status" role="status" aria-live="polite">Loading…</p>
     <p id="autoRefresh" class="hint" aria-live="off">Auto-refresh on · next update in 60s</p>
+    <p class="hint">Saved only in this browser; clear the box and press Refresh to remove it.</p>
     <p class="hint">Free key: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">coingecko.com/en/api</a> — avoids rate limits.</p>
   </div>
 </header>
