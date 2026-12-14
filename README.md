@@ -6,12 +6,12 @@ Solana Narrative Radar turns CoinGecko market data into a sector-rotation dashbo
 
 Built for the Superteam Earn CoinGecko **“Long Tail: Analytics, Data & Media”** track.
 
-<!-- Screenshots pending: capture from the live deployment before submitting (checklist in DEMO_SCRIPT.md).
-     Planned: screenshots/01-rotation-leaderboard.png, screenshots/02-share-momentum-map.png, screenshots/03-market-note.png
-     Once captured, embed them here:
+**Live demo:** https://raishanwar.github.io/solana-narrative-radar/
+
 ![Rotation leaderboard](screenshots/01-rotation-leaderboard.png)
 ![Share vs momentum map](screenshots/02-share-momentum-map.png)
-![Auto-written market note](screenshots/03-market-note.png) -->
+![Solana vs global sectors](screenshots/04-global-vs-solana.png)
+![Auto-written market note](screenshots/03-market-note.png)
 
 ## Why this exists (the insight)
 
@@ -24,7 +24,7 @@ This app fixes that with an explicit, documented exclusion list and a transparen
 No build step, no backend, no dependencies.
 
 ```bash
-git clone <this-repo>
+git clone https://github.com/RaishAnwar/solana-narrative-radar
 cd solana-narrative-radar
 python3 -m http.server 8000
 # open http://localhost:8000
