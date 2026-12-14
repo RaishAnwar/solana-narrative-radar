@@ -6,9 +6,12 @@ Solana Narrative Radar turns CoinGecko market data into a sector-rotation dashbo
 
 Built for the Superteam Earn CoinGecko **“Long Tail: Analytics, Data & Media”** track.
 
-![Sector rotation dashboard](screenshots/01-sector-rotation.png)
-![Auto-written market note](screenshots/02-market-note.png)
-<!-- Screenshots: capture from the live deployment before submitting (see DEMO_SCRIPT.md). -->
+<!-- Screenshots pending: capture from the live deployment before submitting (checklist in DEMO_SCRIPT.md).
+     Planned: screenshots/01-rotation-leaderboard.png, screenshots/02-share-momentum-map.png, screenshots/03-market-note.png
+     Once captured, embed them here:
+![Rotation leaderboard](screenshots/01-rotation-leaderboard.png)
+![Share vs momentum map](screenshots/02-share-momentum-map.png)
+![Auto-written market note](screenshots/03-market-note.png) -->
 
 ## Why this exists (the insight)
 
@@ -33,8 +36,7 @@ Or deploy the folder as-is to any static host (GitHub Pages, Netlify, Vercel, Cl
 
 The app works keyless against CoinGecko's public endpoints (lower rate limits). For reliable refreshes, get a **free demo key** at <https://www.coingecko.com/en/api> and either:
 
-1. paste it into the key box on the page (stored only in your browser `localStorage`), or
-2. `cp config.example.js config.js` and set `coingeckoDemoKey` (`config.js` is git-ignored — never commit a real key; see `.env.example`).
+paste it into the key box on the page (stored only in your browser `localStorage`, never sent anywhere except CoinGecko's API header). See `.env.example` for the credential name; a static site has no server-side env, so no key ever lives in this repo.
 
 ## How CoinGecko API is used
 
@@ -42,11 +44,11 @@ CoinGecko data is the core of the product — every number on the page comes fro
 
 | Endpoint | What it powers |
 |---|---|
-| `GET /coins/markets?vs_currency=usd&category=solana-ecosystem&per_page=250&price_change_percentage=24h,7d` | The Solana universe: prices, market caps, volumes, 24h/7d changes for sector share, weighted momentum, breadth, rotation scores, top gainers/losers |
+| `GET /coins/markets?vs_currency=usd&category=solana-ecosystem&per_page=250&price_change_percentage=24h,7d&sparkline=true` | The Solana universe: prices, market caps, volumes, 24h/7d changes and 7d sparklines for sector share, weighted momentum, breadth, rotation scores, sector index sparklines, top gainers/losers |
 | `GET /coins/categories` | Global sector market caps + 24h change (DePIN, AI, RWA, Meme, Payment Solutions, DeFi) for the “Solana vs global sector” comparison |
 | `GET /search/trending` | Which Solana-ecosystem coins are in CoinGecko's trending list right now |
 
-Demo keys are sent as the `x-cg-demo-api-key` header. Responses are cached in `localStorage` for 5 minutes; cached views are labelled with their timestamp. **If the API fails and no cache exists, the app shows an error — it never fabricates data.**
+Demo keys are sent as the `x-cg-demo-api-key` header. The three endpoints are fetched independently: if only trending or categories fail (e.g. rate limit), the dashboard still renders with a visible partial-data warning instead of dying. Responses are cached in `localStorage` for 5 minutes; cached views are labelled with their age. **If the core markets call fails and no cache exists, the app shows an error with retry — it never fabricates data.**
 
 ## How Solana is used
 
@@ -63,7 +65,10 @@ Solana is the subject and the universe of the analysis, not a logo:
 - **Weighted momentum:** sector 24h/7d change is market-cap-weighted, so a $50M coin pumping doesn't fake a sector move.
 - **Rotation score** = weighted 24h change + 0.35 × weighted 7d change (rewards moves that persist beyond one day).
 - **Breadth** = % of sector coins green in 24h (a one-coin move scores low breadth).
-- **Movers** require ≥ $5M market cap to avoid illiquid noise.
+- **Movers** require ≥ $5M market cap to avoid illiquid noise; gainers/losers only list coins actually green/red.
+- **Share vs momentum map** plots sector share (sqrt scale, so small sectors stay visible) against rotation score, bubble size = market cap.
+- **Sector sparklines** are market-cap-weighted indexes of member coins' 7d CoinGecko sparklines (start = 100); coins without a full 7d series are excluded from the index, not padded.
+- **Breadth** counts only coins with a reported 24h change in the denominator.
 - The auto-written note uses only figures computed above — every sentence is traceable to a table on the page. Not financial advice.
 
 ## Project structure
@@ -72,7 +77,6 @@ Solana is the subject and the universe of the analysis, not a logo:
 index.html          page structure
 styles.css          styling (no framework)
 app.js              data fetching, sector analysis, rendering, note generator
-config.example.js   optional demo-key config template
 .env.example        documents the optional credential (static site: not read at runtime)
 DEMO_SCRIPT.md      3-minute demo video script
 SUBMISSION.md       Superteam Earn submission text

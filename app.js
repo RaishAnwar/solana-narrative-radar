@@ -3,7 +3,7 @@
    No fabricated data: on API failure we show an error or a labelled cached snapshot. */
 
 const API = "https://api.coingecko.com/api/v3";
-const CACHE_KEY = "snr-cache-v1";
+const CACHE_KEY = "snr-cache-v2";
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 /* Transparent, hand-curated sector map (CoinGecko coin id -> sector).
@@ -75,23 +75,54 @@ const GLOBAL_SECTORS = [
   { label: "DeFi", categoryId: "decentralized-finance-defi", sector: "DeFi" }
 ];
 
+const SECTOR_COLORS = {
+  "SOL (benchmark)": "#e8ecf6", "DeFi": "#9945ff", "Staking / LST": "#5b8cff",
+  "DePIN": "#14f195", "AI": "#ff5ca8", "Memecoins": "#ffb020", "RWA": "#2dd4ff",
+  "Payments": "#7CFC9A", "Infrastructure": "#b18cff", "Gaming / Consumer": "#ff7a59",
+  "Other Solana": "#8a94ad"
+};
+const colorOf = (name) => SECTOR_COLORS[name] || "#8a94ad";
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const sym = (c) => String(c?.symbol || "?").toUpperCase();
+const coinName = (c) => String(c?.name || c?.id || "Unknown");
+
 function isExcluded(coin) {
-  return EXCLUDE_IDS.has(coin.id) || EXCLUDE_PATTERNS.some((re) => re.test(coin.id));
+  return !!coin && (EXCLUDE_IDS.has(coin.id) || EXCLUDE_PATTERNS.some((re) => re.test(String(coin.id || ""))));
 }
 function sectorOf(coin) {
   if (coin.id === "solana") return "SOL (benchmark)";
   return SECTOR_MAP[coin.id] || "Other Solana";
 }
 function weightedChange(coins, field) {
-  let num = 0, den = 0;
+  let n = 0, d = 0;
   for (const c of coins) {
-    const v = c[field];
-    if (typeof v === "number" && c.market_cap > 0) { num += v * c.market_cap; den += c.market_cap; }
+    const v = num(c[field]), m = num(c.market_cap);
+    if (v !== null && m > 0) { n += v * m; d += m; }
   }
-  return den ? num / den : null;
+  return d ? n / d : null;
+}
+/* Market-cap-weighted 7d index (start = 100) from member sparklines. */
+function sectorSpark(coins) {
+  const series = coins
+    .map((c) => ({ m: num(c.market_cap) || 0, p: c.sparkline_in_7d?.price }))
+    .filter((s) => s.m > 0 && Array.isArray(s.p) && s.p.length >= 100 && num(s.p[0]) > 0);
+  if (!series.length) return null;
+  const len = Math.min(...series.map((s) => s.p.length));
+  const totalM = series.reduce((s, x) => s + x.m, 0);
+  const out = [];
+  for (let i = 0; i < len; i++) {
+    let v = 0, w = 0;
+    for (const s of series) {
+      const p = num(s.p[s.p.length - len + i]);
+      if (p !== null) { v += (p / s.p[s.p.length - len]) * s.m; w += s.m; }
+    }
+    out.push(w ? (v / w) * 100 : null);
+  }
+  return out.every((v) => v === null) ? null : out;
 }
 function analyse(coins) {
-  const universe = coins.filter((c) => !isExcluded(c) && c.market_cap > 0);
+  const list = Array.isArray(coins) ? coins : [];
+  const universe = list.filter((c) => c && !isExcluded(c) && num(c.market_cap) > 0);
   const total = universe.reduce((s, c) => s + c.market_cap, 0);
   const bySector = new Map();
   for (const c of universe) {
@@ -99,164 +130,363 @@ function analyse(coins) {
     if (!bySector.has(s)) bySector.set(s, []);
     bySector.get(s).push(c);
   }
-  const sectors = [...bySector.entries()].map(([name, list]) => {
-    const mcap = list.reduce((s, c) => s + c.market_cap, 0);
-    const w24 = weightedChange(list, "price_change_percentage_24h_in_currency");
-    const w7 = weightedChange(list, "price_change_percentage_7d_in_currency");
-    const green = list.filter((c) => (c.price_change_percentage_24h_in_currency || 0) > 0).length;
+  const sectors = [...bySector.entries()].map(([name, members]) => {
+    const sorted = [...members].sort((a, b) => b.market_cap - a.market_cap);
+    const mcap = sorted.reduce((s, c) => s + c.market_cap, 0);
+    const w24 = weightedChange(sorted, "price_change_percentage_24h_in_currency");
+    const w7 = weightedChange(sorted, "price_change_percentage_7d_in_currency");
+    const withChange = sorted.filter((c) => num(c.price_change_percentage_24h_in_currency) !== null);
+    const green = withChange.filter((c) => c.price_change_percentage_24h_in_currency > 0).length;
+    const volume = sorted.reduce((s, c) => s + (num(c.total_volume) || 0), 0);
     return {
-      name, coins: list.sort((a, b) => b.market_cap - a.market_cap), mcap,
+      name, coins: sorted, mcap, volume,
       share: total ? (mcap / total) * 100 : 0,
       w24, w7,
-      score: (w24 ?? 0) + 0.35 * (w7 ?? 0),
-      breadth: list.length ? (green / list.length) * 100 : 0,
-      volume: list.reduce((s, c) => s + (c.total_volume || 0), 0)
+      score: w24 === null && w7 === null ? null : (w24 ?? 0) + 0.35 * (w7 ?? 0),
+      breadth: withChange.length ? (green / withChange.length) * 100 : null,
+      heat: mcap ? (100 * volume) / mcap : null,
+      spark: sectorSpark(sorted)
     };
-  }).sort((a, b) => b.score - a.score);
+  }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
   const sol = universe.find((c) => c.id === "solana") || null;
-  const movers = universe.filter((c) => c.market_cap >= 5e6 && typeof c.price_change_percentage_24h_in_currency === "number");
-  const gainers = [...movers].sort((a, b) => b.price_change_percentage_24h_in_currency - a.price_change_percentage_24h_in_currency).slice(0, 8);
-  const losers = [...movers].sort((a, b) => a.price_change_percentage_24h_in_currency - b.price_change_percentage_24h_in_currency).slice(0, 8);
-  const greenAll = universe.filter((c) => (c.price_change_percentage_24h_in_currency || 0) > 0).length;
-  return { universe, total, sectors, sol, gainers, losers,
-           breadth: universe.length ? (greenAll / universe.length) * 100 : 0,
-           volume: universe.reduce((s, c) => s + (c.total_volume || 0), 0) };
+  const movers = universe.filter((c) => c.id !== "solana" && c.market_cap >= 5e6 &&
+    num(c.price_change_percentage_24h_in_currency) !== null);
+  const byChange = [...movers].sort((a, b) =>
+    b.price_change_percentage_24h_in_currency - a.price_change_percentage_24h_in_currency);
+  const gainers = byChange.filter((c) => c.price_change_percentage_24h_in_currency > 0).slice(0, 8);
+  const losers = byChange.filter((c) => c.price_change_percentage_24h_in_currency < 0).slice(-8).reverse();
+  const withChange = universe.filter((c) => num(c.price_change_percentage_24h_in_currency) !== null);
+  const greenAll = withChange.filter((c) => c.price_change_percentage_24h_in_currency > 0).length;
+  return {
+    universe, total, sectors, sol, gainers, losers,
+    breadth: withChange.length ? (greenAll / withChange.length) * 100 : null,
+    breadthCount: [greenAll, withChange.length],
+    volume: universe.reduce((s, c) => s + (num(c.total_volume) || 0), 0),
+    excludedCount: list.length - universe.length
+  };
 }
 function buildNote(a, when) {
-  const top = a.sectors.filter((s) => s.name !== "SOL (benchmark)")[0];
-  const bottom = a.sectors.filter((s) => s.name !== "SOL (benchmark)").slice(-1)[0];
+  const ranked = a.sectors.filter((s) => s.name !== "SOL (benchmark)" && s.score !== null);
+  const top = ranked[0], bottom = ranked[ranked.length - 1];
   const g = a.gainers[0], l = a.losers[0];
   const lines = [
     `Solana Narrative Radar — ${when}`,
-    `SOL is ${fmtPct(a.sol?.price_change_percentage_24h_in_currency)} in 24h (${fmtPct(a.sol?.price_change_percentage_7d_in_currency)} in 7d) at ${fmtUsd(a.sol?.current_price)}. The tracked Solana universe (ex-stablecoins/wrapped) sits at ${fmtUsd(a.total)} market cap with ${a.breadth.toFixed(0)}% of coins green today.`,
-    top ? `Rotation leader: ${top.name} — ${top.share.toFixed(1)}% of Solana share, ${fmtPct(top.w24)} weighted 24h, ${fmtPct(top.w7)} weighted 7d, ${top.breadth.toFixed(0)}% breadth. Largest names: ${top.coins.slice(0, 3).map((c) => c.symbol.toUpperCase()).join(", ")}.` : "",
-    bottom ? `Lagging: ${bottom.name} — ${fmtPct(bottom.w24)} weighted 24h despite holding ${bottom.share.toFixed(1)}% share.` : "",
-    g && l ? `Biggest mover up: ${g.name} (${g.symbol.toUpperCase()}) ${fmtPct(g.price_change_percentage_24h_in_currency)}. Biggest down: ${l.name} (${l.symbol.toUpperCase()}) ${fmtPct(l.price_change_percentage_24h_in_currency)}.` : "",
+    `SOL is ${fmtPct(a.sol?.price_change_percentage_24h_in_currency)} in 24h (${fmtPct(a.sol?.price_change_percentage_7d_in_currency)} in 7d) at ${fmtPrice(a.sol?.current_price)}. The tracked Solana universe (ex-stablecoins/wrapped) sits at ${fmtUsd(a.total)} market cap with ${a.breadth === null ? "—" : a.breadth.toFixed(0) + "%"} of coins green today.`,
+    top ? `Rotation leader: ${top.name} — ${top.share.toFixed(1)}% of Solana share, ${fmtPct(top.w24)} weighted 24h, ${fmtPct(top.w7)} weighted 7d, ${top.breadth === null ? "—" : top.breadth.toFixed(0) + "%"} breadth. Largest names: ${top.coins.slice(0, 3).map(sym).join(", ")}.` : "",
+    bottom && bottom !== top ? `Lagging: ${bottom.name} — ${fmtPct(bottom.w24)} weighted 24h despite holding ${bottom.share.toFixed(1)}% share.` : "",
+    g && l ? `Biggest mover up: ${coinName(g)} (${sym(g)}) ${fmtPct(g.price_change_percentage_24h_in_currency)}. Biggest down: ${coinName(l)} (${sym(l)}) ${fmtPct(l.price_change_percentage_24h_in_currency)}.` : "",
     `Data: CoinGecko solana-ecosystem category, stablecoins/wrapped/tokenized stocks excluded. Not financial advice.`
   ];
   return lines.filter(Boolean).join("\n\n");
 }
-const fmtUsd = (v) => v == null ? "—" : v >= 1e9 ? "$" + (v / 1e9).toFixed(2) + "B"
-  : v >= 1e6 ? "$" + (v / 1e6).toFixed(1) + "M" : "$" + Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 });
-const fmtPct = (v) => v == null ? "—" : (v >= 0 ? "+" : "") + v.toFixed(2) + "%";
-const cls = (v) => v == null ? "" : v >= 0 ? "pos" : "neg";
+const fmtUsd = (v) => {
+  v = num(v); if (v === null) return "—";
+  const a = Math.abs(v), sign = v < 0 ? "-" : "";
+  return a >= 1e12 ? `${sign}$${(a / 1e12).toFixed(2)}T`
+    : a >= 1e9 ? `${sign}$${(a / 1e9).toFixed(2)}B`
+    : a >= 1e6 ? `${sign}$${(a / 1e6).toFixed(1)}M`
+    : a >= 1e3 ? `${sign}$${(a / 1e3).toFixed(1)}K`
+    : `${sign}$${a.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+};
+const fmtPrice = (v) => {
+  v = num(v); if (v === null) return "—";
+  if (v >= 1000) return "$" + v.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  if (v >= 1) return "$" + v.toFixed(2);
+  if (v >= 0.01) return "$" + v.toFixed(4);
+  if (v > 0) return "$" + v.toPrecision(3);
+  return "$0";
+};
+const fmtPct = (v) => { v = num(v); return v === null ? "—" : (v >= 0 ? "+" : "") + v.toFixed(2) + "%"; };
+const fmtScore = (v) => { v = num(v); return v === null ? "—" : (v >= 0 ? "+" : "") + v.toFixed(2); };
+const cls = (v) => { v = num(v); return v === null ? "flat" : v > 0 ? "pos" : v < 0 ? "neg" : "flat"; };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+
+/* Inline SVG sparkline from a numeric series (nulls skipped). */
+function sparkSvg(series, color, w = 120, h = 34) {
+  if (!Array.isArray(series)) return "";
+  const pts = series.map((v, i) => [i, num(v)]).filter(([, v]) => v !== null);
+  if (pts.length < 2) return "";
+  const vals = pts.map(([, v]) => v);
+  const min = Math.min(...vals), max = Math.max(...vals), range = max - min || 1;
+  const step = Math.max(1, Math.floor(pts.length / 60));
+  const sampled = pts.filter((_, i) => i % step === 0 || i === pts.length - 1);
+  const coords = sampled.map(([i, v]) =>
+    `${((i / (series.length - 1)) * w).toFixed(1)},${(h - 3 - ((v - min) / range) * (h - 6)).toFixed(1)}`).join(" ");
+  const last = sampled[sampled.length - 1];
+  const lx = ((last[0] / (series.length - 1)) * w).toFixed(1);
+  const ly = (h - 3 - ((last[1] - min) / range) * (h - 6)).toFixed(1);
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="7 day trend">` +
+    `<polyline points="${coords}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` +
+    `<circle cx="${lx}" cy="${ly}" r="2.6" fill="${color}"/></svg>`;
+}
+function breadthGauge(pct) {
+  if (pct === null) return "";
+  const angle = Math.PI * (1 - Math.min(100, Math.max(0, pct)) / 100);
+  const x = 60 + 48 * Math.cos(angle), y = 58 - 48 * Math.sin(angle);
+  const large = pct > 50 ? 1 : 0;
+  const color = pct >= 55 ? "var(--green)" : pct <= 45 ? "var(--red)" : "var(--amber)";
+  return `<svg class="gauge" viewBox="0 0 120 66" role="img" aria-label="Breadth ${pct.toFixed(0)} percent of coins green">` +
+    `<path d="M12 58 A48 48 0 0 1 108 58" fill="none" stroke="#232c47" stroke-width="10" stroke-linecap="round"/>` +
+    `<path d="M12 58 A48 48 0 ${large} 1 ${x.toFixed(1)} ${y.toFixed(1)}" fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round"/>` +
+    `<text x="60" y="52" text-anchor="middle" class="gauge-num">${pct.toFixed(0)}%</text></svg>`;
+}
+function scatterSvg(sectors) {
+  const pts = sectors.filter((s) => s.score !== null && s.share > 0);
+  if (pts.length < 2) return `<p class="note">Not enough sector data to plot.</p>`;
+  const W = 860, H = 380, pad = { l: 56, r: 24, t: 26, b: 44 };
+  const maxShare = Math.max(...pts.map((s) => s.share));
+  const scores = pts.map((s) => s.score);
+  let yMin = Math.min(0, ...scores), yMax = Math.max(0, ...scores);
+  const yPad = Math.max(0.6, (yMax - yMin) * 0.18); yMin -= yPad; yMax += yPad;
+  const x = (share) => pad.l + (Math.sqrt(share / maxShare)) * (W - pad.l - pad.r);
+  const y = (score) => pad.t + (1 - (score - yMin) / (yMax - yMin)) * (H - pad.t - pad.b);
+  const maxMcap = Math.max(...pts.map((s) => s.mcap));
+  const r = (m) => 7 + 20 * Math.sqrt(m / maxMcap);
+  const grid = [0.25, 0.5, 0.75, 1].map((f) => {
+    const share = maxShare * f * f, gx = x(share);
+    return `<line x1="${gx}" y1="${pad.t}" x2="${gx}" y2="${H - pad.b}" class="grid-line"/>` +
+      `<text x="${gx}" y="${H - pad.b + 18}" text-anchor="middle" class="axis">${share.toFixed(share < 1 ? 2 : 0)}%</text>`;
+  }).join("");
+  const bubbles = pts.map((s) => {
+    const cx = x(s.share), cy = y(s.score), rad = r(s.mcap), c = colorOf(s.name);
+    const labelY = cy - rad - 6 < pad.t ? cy + rad + 16 : cy - rad - 6;
+    return `<g class="bubble"><title>${esc(s.name)} — ${s.share.toFixed(1)}% share, rotation ${fmtScore(s.score)}, ${fmtUsd(s.mcap)}</title>` +
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad.toFixed(1)}" fill="${c}" fill-opacity="0.28" stroke="${c}" stroke-width="1.6"/>` +
+      `<text x="${cx.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" class="bubble-label">${esc(s.name)}</text></g>`;
+  }).join("");
+  return `<svg class="scatter" viewBox="0 0 ${W} ${H}" role="img" aria-label="Sector share versus rotation score bubble chart">` +
+    grid +
+    `<line x1="${pad.l}" y1="${y(0)}" x2="${W - pad.r}" y2="${y(0)}" class="zero-line"/>` +
+    `<text x="${pad.l - 8}" y="${y(0) + 4}" text-anchor="end" class="axis">0</text>` +
+    `<text x="${pad.l - 8}" y="${y(yMax - yPad) + 4}" text-anchor="end" class="axis">${fmtScore(yMax - yPad)}</text>` +
+    `<text x="${pad.l - 8}" y="${y(yMin + yPad) + 4}" text-anchor="end" class="axis">${fmtScore(yMin + yPad)}</text>` +
+    `<text x="${(W + pad.l) / 2}" y="${H - 4}" text-anchor="middle" class="axis">Share of Solana market cap (sqrt scale) →</text>` +
+    `<text x="14" y="${H / 2}" text-anchor="middle" transform="rotate(-90 14 ${H / 2})" class="axis">Rotation score →</text>` +
+    bubbles + `</svg>`;
+}
 
 async function cgFetch(path, apiKey) {
   const headers = apiKey ? { "x-cg-demo-api-key": apiKey } : {};
-  const res = await fetch(API + path, { headers });
-  if (res.status === 429) throw new Error("CoinGecko rate limit hit (HTTP 429). Add a free demo API key above or wait a minute and refresh.");
-  if (!res.ok) throw new Error(`CoinGecko API error HTTP ${res.status} on ${path}`);
+  let res;
+  try { res = await fetch(API + path, { headers }); }
+  catch (_) { throw new Error("Network error reaching CoinGecko. Check your connection and retry."); }
+  if (res.status === 429) throw new Error("CoinGecko rate limit hit (HTTP 429). Add a free demo API key above, or wait a minute and retry.");
+  if (res.status === 401 || res.status === 403) throw new Error(`CoinGecko rejected the request (HTTP ${res.status}) — the demo API key may be invalid. Clear it or paste a valid free key.`);
+  if (!res.ok) throw new Error(`CoinGecko API error HTTP ${res.status}. Retry in a moment.`);
   return res.json();
 }
 
 async function loadData(apiKey, force) {
-  try {
-    const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
-    if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return { ...cached.data, cachedAt: cached.at };
-  } catch (_) { /* cache is best-effort */ }
-  const [coins, categories, trending] = await Promise.all([
-    cgFetch("/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=1&price_change_percentage=24h,7d", apiKey),
-    cgFetch("/coins/categories", apiKey),
-    cgFetch("/search/trending", apiKey)
-  ]);
-  const data = { coins, categories, trending, fetchedAt: Date.now() };
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data })); } catch (_) {}
+  if (!force) {
+    try {
+      const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
+      if (cached?.data?.coins && Date.now() - cached.at < CACHE_TTL_MS)
+        return { ...cached.data, cachedAt: cached.at, warnings: cached.data.warnings || [] };
+    } catch (_) { /* cache is best-effort */ }
+  }
+  const jobs = [
+    ["coins", "/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=1&price_change_percentage=24h,7d&sparkline=true"],
+    ["categories", "/coins/categories"],
+    ["trending", "/search/trending"]
+  ];
+  const settled = await Promise.allSettled(jobs.map(([, path]) => cgFetch(path, apiKey)));
+  const data = { warnings: [], fetchedAt: Date.now() };
+  settled.forEach((result, i) => {
+    const key = jobs[i][0];
+    if (result.status === "fulfilled") data[key] = result.value;
+    else if (key === "coins") data.coinsError = result.reason;
+    else data.warnings.push(`${key === "categories" ? "Global sector comparison" : "Trending"} unavailable: ${result.reason.message}`);
+  });
+  if (!Array.isArray(data.coins) || !data.coins.length)
+    throw data.coinsError || new Error("CoinGecko returned no Solana market data. Retry in a moment.");
+  if (!Array.isArray(data.categories)) { data.categories = []; if (!data.warnings.length) data.warnings.push("Global sector comparison unavailable."); }
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data: { ...data, coinsError: undefined } })); } catch (_) {}
   return data;
 }
+function readCache() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
+    if (cached?.data?.coins) return { ...cached.data, cachedAt: cached.at, warnings: cached.data.warnings || [] };
+  } catch (_) {}
+  return null;
+}
+const ageText = (at) => {
+  const mins = Math.max(0, Math.round((Date.now() - at) / 60000));
+  return mins < 1 ? "under a minute ago" : mins === 1 ? "1 minute ago" : mins < 60 ? `${mins} minutes ago`
+    : `${Math.floor(mins / 60)}h ${mins % 60}m ago`;
+};
 
 function render(data) {
   const a = analyse(data.coins);
   const when = new Date(data.fetchedAt || Date.now()).toLocaleString();
-  document.getElementById("status").textContent =
-    (data.cachedAt ? `Showing cached snapshot from ${new Date(data.cachedAt).toLocaleTimeString()} (refresh for live). ` : "Live data. ") +
-    `Updated ${when} · ${a.universe.length} Solana coins tracked`;
+  const status = document.getElementById("status");
+  status.textContent = data.cachedAt
+    ? `Cached snapshot from ${new Date(data.cachedAt).toLocaleTimeString()} (${ageText(data.cachedAt)}) · ${a.universe.length} Solana coins tracked · refresh for live`
+    : `Live data · updated ${when} · ${a.universe.length} Solana coins tracked`;
   document.getElementById("error").classList.add("hidden");
+  const partial = document.getElementById("partial");
+  const warnings = [...(data.warnings || [])];
+  if (data.cachedAt && Date.now() - data.cachedAt > 30 * 60 * 1000)
+    warnings.push(`This snapshot is ${ageText(data.cachedAt)} — numbers may have moved. Refresh for live data.`);
+  if (warnings.length) {
+    partial.classList.remove("hidden");
+    partial.innerHTML = `<strong>Partial data:</strong> ${warnings.map(esc).join(" ")} Everything else on this page is live/computed as labelled.`;
+  } else partial.classList.add("hidden");
 
-  document.getElementById("kpis").innerHTML = [
-    ["SOL price", fmtUsd(a.sol?.current_price), `${fmtPct(a.sol?.price_change_percentage_24h_in_currency)} 24h · ${fmtPct(a.sol?.price_change_percentage_7d_in_currency)} 7d`, a.sol?.price_change_percentage_24h_in_currency],
-    ["Solana universe mcap", fmtUsd(a.total), "ex-stablecoins / wrapped / xStocks", null],
-    ["Breadth (24h green)", a.breadth.toFixed(0) + "%", `of ${a.universe.length} tracked coins`, a.breadth - 50],
-    ["24h volume", fmtUsd(a.volume), "across tracked universe", null]
-  ].map(([label, value, delta, sign]) =>
-    `<div class="kpi"><div class="label">${label}</div><div class="value">${value}</div><div class="delta ${cls(sign)}">${delta}</div></div>`).join("");
+  const ranked = a.sectors.filter((s) => s.name !== "SOL (benchmark)" && s.score !== null);
+  const top = ranked[0], bottom = ranked[ranked.length - 1];
+  document.getElementById("verdict").innerHTML = top
+    ? `<span class="verdict-label">Right now</span> <strong style="color:${colorOf(top.name)}">${esc(top.name)}</strong> is leading Solana rotation (${fmtScore(top.score)}, ${fmtPct(top.w24)} weighted 24h, ${top.breadth === null ? "—" : top.breadth.toFixed(0) + "%"} breadth)${bottom && bottom !== top ? ` while <strong style="color:${colorOf(bottom.name)}">${esc(bottom.name)}</strong> lags (${fmtScore(bottom.score)})` : ""}. SOL itself: <span class="${cls(a.sol?.price_change_percentage_24h_in_currency)}">${fmtPct(a.sol?.price_change_percentage_24h_in_currency)}</span> today.`
+    : "Sector data unavailable in this snapshot.";
 
-  document.getElementById("sectors").innerHTML = a.sectors.map((s) => `
-    <article class="sector">
-      <div class="sector-head"><h3>${esc(s.name)}</h3>
-        <span class="score ${cls(s.score)}">rotation ${s.score >= 0 ? "+" : ""}${s.score.toFixed(2)}</span></div>
-      <div class="bar"><i style="width:${Math.min(100, s.share).toFixed(1)}%"></i></div>
-      <div class="meta">${s.share.toFixed(1)}% of Solana share · ${fmtUsd(s.mcap)} mcap · weighted
-        <span class="${cls(s.w24)}">${fmtPct(s.w24)} 24h</span> ·
-        <span class="${cls(s.w7)}">${fmtPct(s.w7)} 7d</span> ·
-        breadth ${s.breadth.toFixed(0)}% · vol/mcap ${s.mcap ? (100 * s.volume / s.mcap).toFixed(1) : "—"}% · ${s.coins.length} coins</div>
-      <div class="coins">${s.coins.slice(0, 6).map((c) =>
-        `<span class="chip">${esc(c.symbol.toUpperCase())} <span class="${cls(c.price_change_percentage_24h_in_currency)}">${fmtPct(c.price_change_percentage_24h_in_currency)}</span></span>`).join("")}</div>
-    </article>`).join("");
+  const solSpark = a.sol?.sparkline_in_7d?.price;
+  document.getElementById("kpis").innerHTML = `
+    <div class="kpi card"><div class="label">SOL price</div>
+      <div class="kpi-row"><div><div class="value">${fmtPrice(a.sol?.current_price)}</div>
+      <div class="delta"><span class="${cls(a.sol?.price_change_percentage_24h_in_currency)}">${fmtPct(a.sol?.price_change_percentage_24h_in_currency)} 24h</span> · <span class="${cls(a.sol?.price_change_percentage_7d_in_currency)}">${fmtPct(a.sol?.price_change_percentage_7d_in_currency)} 7d</span></div></div>
+      ${sparkSvg(solSpark, cls(a.sol?.price_change_percentage_7d_in_currency) === "neg" ? "#ff6b7a" : "#14f195", 110, 40)}</div></div>
+    <div class="kpi card"><div class="label">Solana universe mcap</div><div class="value">${fmtUsd(a.total)}</div>
+      <div class="delta muted">${a.universe.length} coins · ${a.excludedCount} stables/wrapped excluded</div></div>
+    <div class="kpi card gauge-card"><div class="label">Breadth — coins green 24h</div>
+      ${breadthGauge(a.breadth)}
+      <div class="delta muted">${a.breadthCount[0]} of ${a.breadthCount[1]} tracked coins up today</div></div>
+    <div class="kpi card"><div class="label">24h volume</div><div class="value">${fmtUsd(a.volume)}</div>
+      <div class="delta muted">vol/mcap heat ${a.total ? (100 * a.volume / a.total).toFixed(1) + "%" : "—"} across universe</div></div>`;
 
-  const moverTable = (list) => `<table><tr><th>Coin</th><th>Price</th><th>24h</th><th>7d</th><th>Mcap</th></tr>${
-    list.map((c) => `<tr><td>${esc(c.name)} (${esc(c.symbol.toUpperCase())})</td><td>${fmtUsd(c.current_price)}</td>
-      <td class="${cls(c.price_change_percentage_24h_in_currency)}">${fmtPct(c.price_change_percentage_24h_in_currency)}</td>
-      <td class="${cls(c.price_change_percentage_7d_in_currency)}">${fmtPct(c.price_change_percentage_7d_in_currency)}</td>
-      <td>${fmtUsd(c.market_cap)}</td></tr>`).join("")}</table>`;
-  document.getElementById("gainers").innerHTML = moverTable(a.gainers);
-  document.getElementById("losers").innerHTML = moverTable(a.losers);
+  const maxScore = Math.max(1, ...a.sectors.map((s) => Math.abs(s.score ?? 0)));
+  document.getElementById("sectors").innerHTML = a.sectors.map((s, i) => {
+    const c = colorOf(s.name);
+    const scoreW = s.score === null ? 0 : Math.min(50, (Math.abs(s.score) / maxScore) * 50);
+    return `<article class="sector card" style="--sector:${c}">
+      <div class="sector-top">
+        <span class="rank">#${i + 1}</span>
+        <h3><span class="dot" aria-hidden="true"></span>${esc(s.name)}</h3>
+        <span class="score ${cls(s.score)}" title="Rotation score = weighted 24h + 0.35 × weighted 7d">${fmtScore(s.score)}</span>
+      </div>
+      <div class="sector-mid">
+        <div class="sector-stats">
+          <div><span class="stat-v">${s.share.toFixed(1)}%</span><span class="stat-l">share</span></div>
+          <div><span class="stat-v ${cls(s.w24)}">${fmtPct(s.w24)}</span><span class="stat-l">weighted 24h</span></div>
+          <div><span class="stat-v ${cls(s.w7)}">${fmtPct(s.w7)}</span><span class="stat-l">weighted 7d</span></div>
+          <div><span class="stat-v">${s.breadth === null ? "—" : s.breadth.toFixed(0) + "%"}</span><span class="stat-l">breadth</span></div>
+        </div>
+        <div class="sector-spark">${sparkSvg(s.spark, c, 150, 44)}<span class="hint">7d sector index</span></div>
+      </div>
+      <div class="score-bar" role="img" aria-label="Rotation score ${fmtScore(s.score)}">
+        <i class="${cls(s.score)}" style="${s.score !== null && s.score < 0 ? `right:50%;width:${scoreW}%` : `left:50%;width:${scoreW}%`}"></i>
+      </div>
+      <div class="meta">${fmtUsd(s.mcap)} mcap · ${s.coins.length} coins · vol/mcap heat ${s.heat === null ? "—" : s.heat.toFixed(1) + "%"}</div>
+      <div class="coins">${s.coins.slice(0, 6).map((coin) =>
+        `<span class="chip">${esc(sym(coin))} <span class="${cls(coin.price_change_percentage_24h_in_currency)}">${fmtPct(coin.price_change_percentage_24h_in_currency)}</span></span>`).join("")}</div>
+    </article>`;
+  }).join("") || `<p class="note">No sector data in this snapshot.</p>`;
 
-  const catById = new Map((data.categories || []).map((c) => [c.id, c]));
+  document.getElementById("scatter").innerHTML = scatterSvg(a.sectors);
+
+  const moverTable = (list, emptyText) => list.length
+    ? `<table><thead><tr><th scope="col">Coin</th><th scope="col">Price</th><th scope="col">24h</th><th scope="col">7d</th><th scope="col">Mcap</th><th scope="col">7d trend</th></tr></thead><tbody>${
+      list.map((coin) => `<tr><td><strong>${esc(sym(coin))}</strong> <span class="muted">${esc(coinName(coin))}</span></td>
+        <td>${fmtPrice(coin.current_price)}</td>
+        <td class="${cls(coin.price_change_percentage_24h_in_currency)}">${fmtPct(coin.price_change_percentage_24h_in_currency)}</td>
+        <td class="${cls(coin.price_change_percentage_7d_in_currency)}">${fmtPct(coin.price_change_percentage_7d_in_currency)}</td>
+        <td>${fmtUsd(coin.market_cap)}</td>
+        <td>${sparkSvg(coin.sparkline_in_7d?.price, cls(coin.price_change_percentage_7d_in_currency) === "neg" ? "#ff6b7a" : "#14f195", 72, 24)}</td></tr>`).join("")}</tbody></table>`
+    : `<p class="note">${emptyText}</p>`;
+  document.getElementById("gainers").innerHTML = moverTable(a.gainers, "No tracked coin above the $5M floor is green in 24h — a genuinely red day.");
+  document.getElementById("losers").innerHTML = moverTable(a.losers, "No tracked coin above the $5M floor is red in 24h — a genuinely green day.");
+
+  const catById = new Map((Array.isArray(data.categories) ? data.categories : []).map((c) => [c.id, c]));
   const sectorByName = new Map(a.sectors.map((s) => [s.name, s]));
   document.getElementById("global").innerHTML =
-    `<table><tr><th>Sector</th><th>Solana weighted 24h</th><th>Global sector 24h</th><th>Global mcap</th><th>Read</th></tr>${
+    `<table><thead><tr><th scope="col">Sector</th><th scope="col">Solana 24h</th><th scope="col">Global 24h</th><th scope="col">Gap</th><th scope="col">Global mcap</th><th scope="col">Read</th></tr></thead><tbody>${
     GLOBAL_SECTORS.map(({ label, categoryId, sector }) => {
       const g = catById.get(categoryId), s = sectorByName.get(sector);
-      const read = !s || !g || g.market_cap_change_24h == null ? "—"
-        : s.w24 > g.market_cap_change_24h + 0.5 ? "Solana leading"
-        : s.w24 < g.market_cap_change_24h - 0.5 ? "Solana lagging" : "Moving with global";
-      return `<tr><td>${label}</td><td class="${cls(s?.w24)}">${fmtPct(s?.w24)}</td>
-        <td class="${cls(g?.market_cap_change_24h)}">${fmtPct(g?.market_cap_change_24h)}</td>
+      const gw = num(g?.market_cap_change_24h), sw = s?.w24 ?? null;
+      const gap = gw !== null && sw !== null ? sw - gw : null;
+      const read = gap === null ? "No data"
+        : gap > 0.5 ? "Solana leading" : gap < -0.5 ? "Solana lagging" : "Moving with global";
+      return `<tr><td><span class="dot" style="--sector:${colorOf(sector)}" aria-hidden="true"></span>${label}</td>
+        <td class="${cls(sw)}">${fmtPct(sw)}</td><td class="${cls(gw)}">${fmtPct(gw)}</td>
+        <td class="${cls(gap)}">${gap === null ? "—" : fmtPct(gap)}</td>
         <td>${fmtUsd(g?.market_cap)}</td><td>${read}</td></tr>`;
-    }).join("")}</table>`;
+    }).join("")}</tbody></table>`;
 
   const universeIds = new Set(a.universe.map((c) => c.id));
-  const trend = (data.trending?.coins || []).map((x) => x.item).filter((i) => universeIds.has(i.id));
-  document.getElementById("trending").innerHTML = trend.length
-    ? `<div class="coins">${trend.map((i) => `<span class="chip">#${i.score + 1} ${esc(i.name)} (${esc(i.symbol)})</span>`).join("")}</div>`
-    : `<p class="note">No Solana-ecosystem coins in CoinGecko's trending list right now — attention is elsewhere today. (Checked live, not a placeholder.)</p>`;
+  const trendItems = (data.trending?.coins || []).map((x) => x?.item).filter(Boolean);
+  const trend = trendItems.filter((i) => universeIds.has(i.id));
+  document.getElementById("trending").innerHTML = !data.trending
+    ? `<p class="note">Trending data unavailable in this snapshot (see partial-data note above).</p>`
+    : trend.length
+      ? `<div class="coins">${trend.map((i) => `<span class="chip trend-chip">${num(i.score) !== null ? `#${i.score + 1} ` : ""}<strong>${esc(i.name || i.id)}</strong> ${esc(String(i.symbol || "").toUpperCase())}</span>`).join("")}</div>`
+      : `<p class="note">No Solana-ecosystem coins in CoinGecko's trending list right now — attention is elsewhere today. (Checked live, not a placeholder.)</p>`;
 
   document.getElementById("note").value = buildNote(a, when);
 }
 
+function showSkeleton() {
+  document.getElementById("kpis").innerHTML = Array.from({ length: 4 },
+    () => `<div class="kpi card skeleton" aria-hidden="true"><div class="sk sk-label"></div><div class="sk sk-value"></div><div class="sk sk-line"></div></div>`).join("");
+  document.getElementById("sectors").innerHTML = Array.from({ length: 4 },
+    () => `<div class="sector card skeleton" aria-hidden="true"><div class="sk sk-line"></div><div class="sk sk-line short"></div><div class="sk sk-line"></div></div>`).join("");
+}
+
+let loading = false;
 async function main(force) {
+  if (loading) return;
+  loading = true;
+  const btn = document.getElementById("refresh");
   const input = document.getElementById("apiKey");
-  const apiKey = input.value.trim() || (window.SNR_CONFIG && window.SNR_CONFIG.coingeckoDemoKey) || "";
-  if (apiKey) localStorage.setItem("snr-key", apiKey);
+  const apiKey = input.value.trim();
+  try { if (apiKey) localStorage.setItem("snr-key", apiKey); else localStorage.removeItem("snr-key"); } catch (_) {}
+  btn.disabled = true; btn.textContent = "Fetching…";
   document.getElementById("status").textContent = "Fetching live CoinGecko data…";
+  if (!document.querySelector("#sectors .sector:not(.skeleton)")) showSkeleton();
   try {
     render(await loadData(apiKey, force));
   } catch (err) {
-    let cached = null;
-    try { cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null"); } catch (_) {}
+    const cached = readCache();
     if (cached) {
-      render({ ...cached.data, cachedAt: cached.at });
+      render(cached);
       document.getElementById("status").textContent += ` · Live fetch failed: ${err.message}`;
     } else {
+      document.getElementById("kpis").innerHTML = "";
+      document.getElementById("sectors").innerHTML = "";
+      document.getElementById("verdict").textContent = "Live scan failed — see the error below. No numbers are shown rather than invented ones.";
       const box = document.getElementById("error");
       box.classList.remove("hidden");
-      box.innerHTML = `<b>Could not load live data.</b> ${esc(err.message)}<br>
-        This app never invents numbers, so there is nothing to show yet. Get a free demo key at
-        <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">coingecko.com/en/api</a>,
-        paste it above, and refresh.`;
+      box.innerHTML = `<strong>Could not load live data.</strong> ${esc(err.message)}<br>
+        This app never invents numbers, so there is nothing to show yet.
+        <button type="button" id="retry" class="retry">Retry</button>
+        <span class="hint">or paste a free demo key above first.</span>`;
+      document.getElementById("retry").addEventListener("click", () => main(true));
       document.getElementById("status").textContent = "No data loaded.";
     }
+  } finally {
+    loading = false;
+    btn.disabled = false; btn.textContent = "↻ Refresh live data";
   }
 }
 
 if (typeof document !== "undefined") {
-  document.getElementById("apiKey").value = localStorage.getItem("snr-key") || "";
+  try { document.getElementById("apiKey").value = localStorage.getItem("snr-key") || ""; } catch (_) {}
   document.getElementById("refresh").addEventListener("click", () => main(true));
+  document.getElementById("apiKey").addEventListener("keydown", (e) => { if (e.key === "Enter") main(true); });
   document.getElementById("copyNote").addEventListener("click", async (e) => {
-    await navigator.clipboard.writeText(document.getElementById("note").value);
-    e.target.textContent = "Copied ✓"; setTimeout(() => (e.target.textContent = "Copy note"), 1500);
+    const note = document.getElementById("note");
+    const done = () => {
+      e.target.textContent = "Copied ✓";
+      document.getElementById("copyStatus").textContent = "Market note copied to clipboard.";
+      setTimeout(() => { e.target.textContent = "Copy note"; document.getElementById("copyStatus").textContent = ""; }, 1800);
+    };
+    try { await navigator.clipboard.writeText(note.value); done(); }
+    catch (_) {
+      note.focus(); note.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (_) {}
+      if (ok) done();
+      else document.getElementById("copyStatus").textContent = "Copy blocked by the browser — the note is selected, press Ctrl/Cmd+C.";
+    }
   });
   main(false);
 }
-if (typeof module !== "undefined") module.exports = { analyse, buildNote, isExcluded, sectorOf, SECTOR_MAP };
+if (typeof module !== "undefined") module.exports = { analyse, buildNote, isExcluded, sectorOf, fmtUsd, fmtPrice, fmtPct, SECTOR_MAP };

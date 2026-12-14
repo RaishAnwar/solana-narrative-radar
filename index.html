@@ -3,81 +3,102 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Solana Narrative Radar — CoinGecko sector rotation for Solana</title>
-<meta name="description" content="Which Solana sectors are gaining or losing share right now? Live CoinGecko data, sector rotation scores, breadth and an auto-written market note.">
+<title>Solana Narrative Radar — where Solana money is rotating, live</title>
+<meta name="description" content="Which Solana sectors are gaining or losing share right now? Live CoinGecko data, rotation leaderboard, breadth gauge, Solana-vs-global comparison and an auto-written market note.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='none' stroke='%239945ff' stroke-width='7'/%3E%3Ccircle cx='50' cy='50' r='24' fill='none' stroke='%2314f195' stroke-width='7'/%3E%3Ccircle cx='50' cy='50' r='7' fill='%2314f195'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="top">
-  <div>
-    <h1>🛰️ Solana Narrative Radar</h1>
-    <p class="sub">Which Solana sectors are gaining share <em>right now</em> — DeFi, DePIN, AI, memecoins, RWA, payments — computed live from CoinGecko market data, not vibes.</p>
+<a class="skip" href="#main">Skip to dashboard</a>
+<header class="hero">
+  <div class="hero-copy">
+    <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span> Live CoinGecko data · Solana ecosystem</p>
+    <h1>Solana<br>Narrative <span class="grad">Radar</span></h1>
+    <p class="sub">CoinGecko's Solana category is mostly stablecoins and wrapped assets — the real story is invisible. This radar strips the noise and shows <strong>where capital is actually rotating</strong> across DeFi, DePIN, AI, memecoins, RWA and payments. Right now, not yesterday.</p>
+    <div id="verdict" class="verdict" aria-live="polite">Scanning the ecosystem…</div>
   </div>
-  <div class="controls">
-    <label>CoinGecko demo API key <span class="hint">(optional, stays in your browser)</span>
-      <input id="apiKey" type="password" placeholder="CG-…" autocomplete="off">
-    </label>
-    <button id="refresh">↻ Refresh live data</button>
-    <p id="status" class="status">Loading…</p>
+  <div class="controls card">
+    <label for="apiKey">CoinGecko demo API key <span class="hint">(optional · stays in your browser)</span></label>
+    <input id="apiKey" type="password" placeholder="CG-…" autocomplete="off" spellcheck="false">
+    <button id="refresh" type="button">↻ Refresh live data</button>
+    <p id="status" class="status" role="status" aria-live="polite">Loading…</p>
+    <p class="hint">Free key: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">coingecko.com/en/api</a> — avoids rate limits.</p>
   </div>
 </header>
 
-<main>
-  <section id="error" class="error hidden"></section>
+<main id="main">
+  <section id="error" class="error hidden" role="alert"></section>
+  <section id="partial" class="partial hidden" role="status"></section>
 
-  <section class="kpis" id="kpis"></section>
+  <section class="kpis" id="kpis" aria-label="Key numbers"></section>
 
-  <section>
-    <h2>Sector rotation — share of Solana &amp; momentum</h2>
-    <p class="note">Universe: top 250 <code>solana-ecosystem</code> coins from CoinGecko, excluding stablecoins, wrapped/bridged assets and tokenized stocks (they would drown the signal — see Methodology). Rotation score = market-cap-weighted 24h change + 0.35 × weighted 7d change.</p>
-    <div id="sectors"></div>
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Rotation leaderboard</h2>
+      <p class="note">Ranked by <strong>rotation score</strong> = market-cap-weighted 24h change + 0.35 × weighted 7d change. It rewards sectors moving <em>now</em> that were already moving all week — a one-hour pump on a tiny coin can't fake it. Universe: top 250 <code>solana-ecosystem</code> coins, stablecoins / wrapped / tokenized stocks excluded (see Methodology).</p>
+    </div>
+    <div id="sectors" class="sectors"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Share vs momentum map</h2>
+      <p class="note">Each bubble is a sector. Right = bigger share of Solana. Up = stronger rotation score. Bubble size = market cap. The interesting quadrant is top-right: big <em>and</em> accelerating. Small bubbles at the top are early narratives — or noise; breadth on the cards above tells you which.</p>
+    </div>
+    <div id="scatter" class="scatter-wrap"></div>
   </section>
 
   <section class="grid2">
-    <div>
-      <h2>Top gainers (24h)</h2>
-      <div id="gainers"></div>
+    <div class="panel">
+      <h2>Top gainers <span class="h-sub">24h · ≥$5M mcap</span></h2>
+      <div id="gainers" class="table-wrap"></div>
     </div>
-    <div>
-      <h2>Top losers (24h)</h2>
-      <div id="losers"></div>
+    <div class="panel">
+      <h2>Top losers <span class="h-sub">24h · ≥$5M mcap</span></h2>
+      <div id="losers" class="table-wrap"></div>
     </div>
   </section>
 
-  <section>
-    <h2>Solana vs the global sector</h2>
-    <p class="note">Is a Solana sector moving because Solana is strong, or because the whole global sector is moving? Global figures from CoinGecko <code>/coins/categories</code>.</p>
-    <div id="global"></div>
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Solana vs the global sector</h2>
+      <p class="note">Is a Solana sector moving because Solana is strong, or because the whole global sector is moving? Global figures from CoinGecko <code>/coins/categories</code>. The gap column is the answer: positive = Solana leading its global sector.</p>
+    </div>
+    <div id="global" class="table-wrap"></div>
   </section>
 
-  <section>
-    <h2>Trending now — Solana names in CoinGecko trending</h2>
+  <section class="panel">
+    <h2>Attention check <span class="h-sub">Solana names in CoinGecko trending</span></h2>
     <div id="trending"></div>
   </section>
 
-  <section>
-    <h2>📰 Auto-written market note</h2>
-    <p class="note">Generated from the numbers above — ready to paste into a newsletter, thread or daily recap. Every figure is traceable to the tables on this page.</p>
+  <section class="panel note-panel">
+    <div class="panel-head">
+      <h2>Auto-written market note</h2>
+      <p class="note">Generated from the numbers above — paste-ready for a newsletter, thread or daily recap. Every figure is traceable to this page.</p>
+    </div>
+    <label class="sr-only" for="note">Auto-written market note</label>
     <textarea id="note" rows="9" readonly></textarea>
-    <button id="copyNote">Copy note</button>
+    <button id="copyNote" type="button">Copy note</button>
+    <span id="copyStatus" class="hint" aria-live="polite"></span>
   </section>
 
-  <section class="method">
+  <section class="panel method">
     <h2>Methodology &amp; honesty box</h2>
     <ul>
-      <li><b>Data:</b> CoinGecko API — <code>/coins/markets?category=solana-ecosystem</code> (250 coins, 24h + 7d change), <code>/coins/categories</code> (global sector market caps), <code>/search/trending</code>.</li>
-      <li><b>Exclusions:</b> stablecoins (USDT, USDC, …), wrapped/bridged BTC/ETH/SOL, liquid-staking receipts are counted under “Staking / LST” only when they are Solana-native governance/liquid-staking tokens, and tokenized stocks (xStocks) are excluded. Excluding stables matters: they are &gt;60% of the raw category market cap and move ~0%.</li>
-      <li><b>Sector map:</b> a transparent, hand-curated id→sector map in <code>app.js</code> (<code>SECTOR_MAP</code>). Unmapped coins fall into “Other Solana” — nothing is silently forced into a narrative.</li>
-      <li><b>No fake data:</b> if the API is unreachable or rate-limited and no cached snapshot exists, this page shows an error instead of invented numbers. Cached snapshots are labelled with their timestamp.</li>
+      <li><b>Data:</b> CoinGecko API — <code>/coins/markets?category=solana-ecosystem</code> (250 coins, 24h + 7d change, 7d sparklines), <code>/coins/categories</code> (global sectors), <code>/search/trending</code>.</li>
+      <li><b>Exclusions:</b> stablecoins, wrapped/bridged BTC/ETH/SOL and tokenized stocks (xStocks) are excluded. They dominate the raw category market cap and move ~0%, which would drown every narrative signal. Full list in <code>app.js</code>.</li>
+      <li><b>Sector map:</b> transparent, hand-curated id→sector map in <code>app.js</code> (<code>SECTOR_MAP</code>). Unmapped coins land in “Other Solana” — nothing is forced into a narrative.</li>
+      <li><b>Sector sparklines</b> are market-cap-weighted indexes of member coins' 7d CoinGecko sparklines, normalised to 100 at the start of the window.</li>
+      <li><b>No fake data:</b> if the API fails and no cached snapshot exists, you get an error, not invented numbers. Cached snapshots are labelled with age; partial failures (e.g. trending down) are flagged, not hidden.</li>
       <li><b>Not financial advice.</b> Rotation scores describe what already moved; they do not predict returns.</li>
     </ul>
   </section>
 </main>
 
 <footer>
-  <p>Data by <a href="https://www.coingecko.com" target="_blank" rel="noopener">CoinGecko</a> · Built for the Superteam Earn CoinGecko “Long Tail: Analytics, Data &amp; Media” track · Solana ecosystem market data via CoinGecko category <code>solana-ecosystem</code></p>
+  <p>Data by <a href="https://www.coingecko.com" target="_blank" rel="noopener">CoinGecko</a> · Built for the Superteam Earn CoinGecko “Long Tail: Analytics, Data &amp; Media” track · Universe: CoinGecko category <code>solana-ecosystem</code></p>
 </footer>
-<script src="config.js" onerror="void 0"></script>
 <script src="app.js"></script>
 </body>
 </html>
