@@ -247,12 +247,27 @@ function scatterSvg(sectors) {
     return `<line x1="${gx}" y1="${pad.t}" x2="${gx}" y2="${H - pad.b}" class="grid-line"/>` +
       `<text x="${gx}" y="${H - pad.b + 18}" text-anchor="middle" class="axis">${share.toFixed(share < 1 ? 2 : 0)}%</text>`;
   }).join("");
+  const placedLabels = [];
   const bubbles = pts.map((s) => {
     const cx = x(s.share), cy = y(s.score), rad = r(s.mcap), c = colorOf(s.name);
-    const labelY = cy - rad - 6 < pad.t ? cy + rad + 16 : cy - rad - 6;
+    let labelY = cy - rad - 6 < pad.t ? cy + rad + 16 : cy - rad - 6;
+    // Keep labels inside the chart: anchor inward near either edge (SOL sits far right).
+    const half = s.name.length * 3.6;
+    let labelX = cx, anchor = "middle";
+    if (cx + half > W - 4) { labelX = W - 4; anchor = "end"; }
+    else if (cx - half < pad.l - 8) { labelX = pad.l - 8; anchor = "start"; }
+    // Nudge a label down when it would sit on an earlier one (e.g. Payments/Gaming).
+    const box = () => ({ x1: anchor === "end" ? labelX - half * 2 : anchor === "start" ? labelX : labelX - half,
+      x2: anchor === "end" ? labelX : anchor === "start" ? labelX + half * 2 : labelX + half, y: labelY });
+    for (let i = 0; i < 4; i++) {
+      const b = box();
+      if (!placedLabels.some((p) => Math.abs(p.y - b.y) < 13 && b.x1 < p.x2 && p.x1 < b.x2)) break;
+      labelY += 14;
+    }
+    placedLabels.push(box());
     return `<g class="bubble"><title>${esc(s.name)} — ${s.share.toFixed(1)}% share, rotation ${fmtScore(s.score)}, ${fmtUsd(s.mcap)}</title>` +
       `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad.toFixed(1)}" fill="${c}" fill-opacity="0.28" stroke="${c}" stroke-width="1.6"/>` +
-      `<text x="${cx.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" class="bubble-label">${esc(s.name)}</text></g>`;
+      `<text x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="${anchor}" class="bubble-label">${esc(s.name)}</text></g>`;
   }).join("");
   return `<svg class="scatter" viewBox="0 0 ${W} ${H}" role="img" aria-label="Sector share versus rotation score bubble chart">` +
     grid +
@@ -349,7 +364,7 @@ function render(data) {
       <div class="delta muted">${a.universe.length} coins · ${a.excludedCount} stables/wrapped excluded</div></div>
     <div class="kpi card gauge-card"><div class="label">Breadth — coins green 24h</div>
       ${breadthGauge(a.breadth)}
-      <div class="delta muted">${a.breadthCount[0]} of ${a.breadthCount[1]} tracked coins up today</div></div>
+      <div class="delta muted">${a.breadthCount[0]} of ${a.breadthCount[1]} coins with 24h data up today (${a.universe.length} tracked)</div></div>
     <div class="kpi card"><div class="label">24h volume</div><div class="value">${fmtUsd(a.volume)}</div>
       <div class="delta muted">vol/mcap heat ${a.total ? (100 * a.volume / a.total).toFixed(1) + "%" : "—"} across universe</div></div>`;
 
@@ -375,7 +390,7 @@ function render(data) {
       <div class="score-bar" role="img" aria-label="Rotation score ${fmtScore(s.score)}">
         <i class="${cls(s.score)}" style="${s.score !== null && s.score < 0 ? `right:50%;width:${scoreW}%` : `left:50%;width:${scoreW}%`}"></i>
       </div>
-      <div class="meta">${fmtUsd(s.mcap)} mcap · ${s.coins.length} coins · vol/mcap heat ${s.heat === null ? "—" : s.heat.toFixed(1) + "%"}</div>
+      <div class="meta">${fmtUsd(s.mcap)} mcap · ${s.coins.length} coin${s.coins.length === 1 ? "" : "s"} · vol/mcap heat ${s.heat === null ? "—" : s.heat.toFixed(1) + "%"}</div>
       <div class="coins">${s.coins.slice(0, 6).map((coin) =>
         `<span class="chip">${esc(sym(coin))} <span class="${cls(coin.price_change_percentage_24h_in_currency)}">${fmtPct(coin.price_change_percentage_24h_in_currency)}</span></span>`).join("")}</div>
     </article>`;
@@ -402,11 +417,15 @@ function render(data) {
     GLOBAL_SECTORS.map(({ label, categoryId, sector }) => {
       const g = catById.get(categoryId), s = sectorByName.get(sector);
       const gw = num(g?.market_cap_change_24h), sw = s?.w24 ?? null;
-      const gap = gw !== null && sw !== null ? sw - gw : null;
-      const read = gap === null ? "No data"
+      // A global category can jump when CoinGecko reclassifies a large fund/token;
+      // a >25% category move is that artefact, not sector momentum — flag, don't fake a gap.
+      const distorted = gw !== null && Math.abs(gw) > 25;
+      const gap = !distorted && gw !== null && sw !== null ? sw - gw : null;
+      const read = distorted ? "Global figure distorted (category reclassification) — gap n/a"
+        : gap === null ? "No data"
         : gap > 0.5 ? "Solana leading" : gap < -0.5 ? "Solana lagging" : "Moving with global";
       return `<tr><td><span class="dot" style="--sector:${colorOf(sector)}" aria-hidden="true"></span>${label}</td>
-        <td class="${cls(sw)}">${fmtPct(sw)}</td><td class="${cls(gw)}">${fmtPct(gw)}</td>
+        <td class="${cls(sw)}">${fmtPct(sw)}</td><td class="${cls(gw)}">${fmtPct(gw)}${distorted ? " ⚠" : ""}</td>
         <td class="${cls(gap)}">${gap === null ? "—" : fmtPct(gap)}</td>
         <td>${fmtUsd(g?.market_cap)}</td><td>${read}</td></tr>`;
     }).join("")}</tbody></table>`;
@@ -420,7 +439,10 @@ function render(data) {
       ? `<div class="coins">${trend.map((i) => `<span class="chip trend-chip">${num(i.score) !== null ? `#${i.score + 1} ` : ""}<strong>${esc(i.name || i.id)}</strong> ${esc(String(i.symbol || "").toUpperCase())}</span>`).join("")}</div>`
       : `<p class="note">No Solana-ecosystem coins in CoinGecko's trending list right now — attention is elsewhere today. (Checked live, not a placeholder.)</p>`;
 
-  document.getElementById("note").value = buildNote(a, when);
+  const noteEl = document.getElementById("note");
+  noteEl.value = buildNote(a, when);
+  noteEl.style.height = "auto";
+  noteEl.style.height = noteEl.scrollHeight + "px"; // whole note visible, no inner scroll
 }
 
 function showSkeleton() {
