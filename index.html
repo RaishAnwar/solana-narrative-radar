@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solana Narrative Radar — CoinGecko sector rotation for Solana</title>
+<meta name="description" content="Which Solana sectors are gaining or losing share right now? Live CoinGecko data, sector rotation scores, breadth and an auto-written market note.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>🛰️ Solana Narrative Radar</h1>
+    <p class="sub">Which Solana sectors are gaining share <em>right now</em> — DeFi, DePIN, AI, memecoins, RWA, payments — computed live from CoinGecko market data, not vibes.</p>
+  </div>
+  <div class="controls">
+    <label>CoinGecko demo API key <span class="hint">(optional, stays in your browser)</span>
+      <input id="apiKey" type="password" placeholder="CG-…" autocomplete="off">
+    </label>
+    <button id="refresh">↻ Refresh live data</button>
+    <p id="status" class="status">Loading…</p>
+  </div>
+</header>
+
+<main>
+  <section id="error" class="error hidden"></section>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section>
+    <h2>Sector rotation — share of Solana &amp; momentum</h2>
+    <p class="note">Universe: top 250 <code>solana-ecosystem</code> coins from CoinGecko, excluding stablecoins, wrapped/bridged assets and tokenized stocks (they would drown the signal — see Methodology). Rotation score = market-cap-weighted 24h change + 0.35 × weighted 7d change.</p>
+    <div id="sectors"></div>
+  </section>
+
+  <section class="grid2">
+    <div>
+      <h2>Top gainers (24h)</h2>
+      <div id="gainers"></div>
+    </div>
+    <div>
+      <h2>Top losers (24h)</h2>
+      <div id="losers"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Solana vs the global sector</h2>
+    <p class="note">Is a Solana sector moving because Solana is strong, or because the whole global sector is moving? Global figures from CoinGecko <code>/coins/categories</code>.</p>
+    <div id="global"></div>
+  </section>
+
+  <section>
+    <h2>Trending now — Solana names in CoinGecko trending</h2>
+    <div id="trending"></div>
+  </section>
+
+  <section>
+    <h2>📰 Auto-written market note</h2>
+    <p class="note">Generated from the numbers above — ready to paste into a newsletter, thread or daily recap. Every figure is traceable to the tables on this page.</p>
+    <textarea id="note" rows="9" readonly></textarea>
+    <button id="copyNote">Copy note</button>
+  </section>
+
+  <section class="method">
+    <h2>Methodology &amp; honesty box</h2>
+    <ul>
+      <li><b>Data:</b> CoinGecko API — <code>/coins/markets?category=solana-ecosystem</code> (250 coins, 24h + 7d change), <code>/coins/categories</code> (global sector market caps), <code>/search/trending</code>.</li>
+      <li><b>Exclusions:</b> stablecoins (USDT, USDC, …), wrapped/bridged BTC/ETH/SOL, liquid-staking receipts are counted under “Staking / LST” only when they are Solana-native governance/liquid-staking tokens, and tokenized stocks (xStocks) are excluded. Excluding stables matters: they are &gt;60% of the raw category market cap and move ~0%.</li>
+      <li><b>Sector map:</b> a transparent, hand-curated id→sector map in <code>app.js</code> (<code>SECTOR_MAP</code>). Unmapped coins fall into “Other Solana” — nothing is silently forced into a narrative.</li>
+      <li><b>No fake data:</b> if the API is unreachable or rate-limited and no cached snapshot exists, this page shows an error instead of invented numbers. Cached snapshots are labelled with their timestamp.</li>
+      <li><b>Not financial advice.</b> Rotation scores describe what already moved; they do not predict returns.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  <p>Data by <a href="https://www.coingecko.com" target="_blank" rel="noopener">CoinGecko</a> · Built for the Superteam Earn CoinGecko “Long Tail: Analytics, Data &amp; Media” track · Solana ecosystem market data via CoinGecko category <code>solana-ecosystem</code></p>
+</footer>
+<script src="config.js" onerror="void 0"></script>
+<script src="app.js"></script>
+</body>
+</html>

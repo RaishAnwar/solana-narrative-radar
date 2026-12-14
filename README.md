@@ -1,0 +1,84 @@
+# 🛰️ Solana Narrative Radar
+
+**Which Solana sectors are gaining share right now — and is it Solana strength or just the global sector moving?**
+
+Solana Narrative Radar turns CoinGecko market data into a sector-rotation dashboard for the Solana ecosystem: DeFi, Staking/LST, DePIN, AI, Memecoins, RWA, Payments, Infrastructure and Gaming/Consumer. For each sector it computes share of Solana market cap, market-cap-weighted 24h/7d momentum, breadth (% of coins green), volume/market-cap heat and a transparent **rotation score** — then auto-writes a market note from those exact numbers, ready for a newsletter, thread or daily recap.
+
+Built for the Superteam Earn CoinGecko **“Long Tail: Analytics, Data & Media”** track.
+
+![Sector rotation dashboard](screenshots/01-sector-rotation.png)
+![Auto-written market note](screenshots/02-market-note.png)
+<!-- Screenshots: capture from the live deployment before submitting (see DEMO_SCRIPT.md). -->
+
+## Why this exists (the insight)
+
+CoinGecko's raw `solana-ecosystem` category is dominated by stablecoins (USDT/USDC alone), wrapped BTC and tokenized stocks. Sorted by market cap, the "Solana ecosystem" looks like a dollar market — the actual narrative rotation (is money moving into DePIN? out of memecoins? into RWA?) is invisible.
+
+This app fixes that with an explicit, documented exclusion list and a transparent sector map, so a reader can answer in ten seconds: *where is Solana attention/money rotating today, how broad is the move, and is Solana leading or lagging the same sector globally?*
+
+## Run it (judges: 60 seconds)
+
+No build step, no backend, no dependencies.
+
+```bash
+git clone <this-repo>
+cd solana-narrative-radar
+python3 -m http.server 8000
+# open http://localhost:8000
+```
+
+Or deploy the folder as-is to any static host (GitHub Pages, Netlify, Vercel, Cloudflare Pages).
+
+### Optional: free CoinGecko demo API key
+
+The app works keyless against CoinGecko's public endpoints (lower rate limits). For reliable refreshes, get a **free demo key** at <https://www.coingecko.com/en/api> and either:
+
+1. paste it into the key box on the page (stored only in your browser `localStorage`), or
+2. `cp config.example.js config.js` and set `coingeckoDemoKey` (`config.js` is git-ignored — never commit a real key; see `.env.example`).
+
+## How CoinGecko API is used
+
+CoinGecko data is the core of the product — every number on the page comes from these live calls:
+
+| Endpoint | What it powers |
+|---|---|
+| `GET /coins/markets?vs_currency=usd&category=solana-ecosystem&per_page=250&price_change_percentage=24h,7d` | The Solana universe: prices, market caps, volumes, 24h/7d changes for sector share, weighted momentum, breadth, rotation scores, top gainers/losers |
+| `GET /coins/categories` | Global sector market caps + 24h change (DePIN, AI, RWA, Meme, Payment Solutions, DeFi) for the “Solana vs global sector” comparison |
+| `GET /search/trending` | Which Solana-ecosystem coins are in CoinGecko's trending list right now |
+
+Demo keys are sent as the `x-cg-demo-api-key` header. Responses are cached in `localStorage` for 5 minutes; cached views are labelled with their timestamp. **If the API fails and no cache exists, the app shows an error — it never fabricates data.**
+
+## How Solana is used
+
+Solana is the subject and the universe of the analysis, not a logo:
+
+- The coin universe is CoinGecko's **`solana-ecosystem`** category (top 250 by market cap).
+- **SOL itself is the benchmark sector** every narrative is measured against.
+- Sectors are Solana-native narratives (Solana DeFi, liquid staking, Solana DePIN, Solana memecoins, tokenized RWA on Solana, Solana payments/infrastructure), via a transparent hand-curated id→sector map in `app.js` (`SECTOR_MAP`). Unmapped coins are shown honestly as “Other Solana”.
+- The “Solana vs global” table separates Solana-specific rotation from global sector beta.
+
+## Methodology (so the numbers can be trusted)
+
+- **Exclusions:** stablecoins, wrapped/bridged BTC/ETH/SOL, and tokenized stocks (xStocks) are excluded — they are the majority of raw category market cap and move ~0%, hiding rotation. The full list is in `app.js` (`EXCLUDE_IDS`, `EXCLUDE_PATTERNS`).
+- **Weighted momentum:** sector 24h/7d change is market-cap-weighted, so a $50M coin pumping doesn't fake a sector move.
+- **Rotation score** = weighted 24h change + 0.35 × weighted 7d change (rewards moves that persist beyond one day).
+- **Breadth** = % of sector coins green in 24h (a one-coin move scores low breadth).
+- **Movers** require ≥ $5M market cap to avoid illiquid noise.
+- The auto-written note uses only figures computed above — every sentence is traceable to a table on the page. Not financial advice.
+
+## Project structure
+
+```
+index.html          page structure
+styles.css          styling (no framework)
+app.js              data fetching, sector analysis, rendering, note generator
+config.example.js   optional demo-key config template
+.env.example        documents the optional credential (static site: not read at runtime)
+DEMO_SCRIPT.md      3-minute demo video script
+SUBMISSION.md       Superteam Earn submission text
+screenshots/        dashboard screenshots for the listing
+```
+
+## Attribution
+
+Market data by [CoinGecko](https://www.coingecko.com). This project is not affiliated with CoinGecko or Solana. Not financial advice.
