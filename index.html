@@ -26,7 +26,7 @@
   <div class="controls card">
     <button id="refresh" type="button">↻ Refresh live data</button>
     <p id="status" class="status" role="status" aria-live="polite">Loading…</p>
-    <p id="autoRefresh" class="hint" aria-live="off">Auto-refresh on · next update in 60s</p>
+    <p id="autoRefresh" class="hint" aria-live="off">Live · coins refresh every 30s · categories & trending every 2 min</p>
     <details class="key-details">
       <summary>Rate-limited? Add a free CoinGecko key <span class="hint">(optional)</span></summary>
       <label for="apiKey">CoinGecko demo API key <span class="hint">(stays in your browser)</span></label>
@@ -109,6 +109,7 @@
       <li><b>Sector map:</b> transparent, hand-curated id→sector map in <code>app.js</code> (<code>SECTOR_MAP</code>). Unmapped coins land in “Other Solana” — nothing is forced into a narrative.</li>
       <li><b>Sector sparklines</b> are market-cap-weighted indexes of member coins' 7d CoinGecko sparklines, normalised to 100 at the start of the window.</li>
       <li><b>Narrative-shift insights</b> are computed from the same figures: driver = coin contributing most percentage points to its sector's weighted 24h move; share change is approximated as share<sub>now</sub> − share<sub>now</sub> × (1+universe 24h)/(1+sector 24h), and labelled approximate. Signal strength: |rotation score| ≥ 3 strong, ≥ 1.5 moderate, else weak.</li>
+      <li><b>Smart refresh:</b> coin prices refresh every 30 seconds; global categories and trending every 2 minutes (staggered, so the free CoinGecko API is never hammered — 3 calls/minute total). Refresh pauses while the tab is hidden and backs off automatically if CoinGecko rate-limits, keeping the last good data on screen with its age labelled.</li>
       <li><b>No fake data:</b> if the API fails and no cached snapshot exists, you get an error, not invented numbers. Cached snapshots are labelled with age; partial failures (e.g. trending down) are flagged, not hidden.</li>
       <li><b>Not financial advice.</b> Rotation scores describe what already moved; they do not predict returns.</li>
     </ul>

@@ -5,6 +5,19 @@
 const API = "https://api.coingecko.com/api/v3";
 const CACHE_KEY = "snr-cache-v2";
 const CACHE_TTL_MS = 5 * 60 * 1000;
+/* Smart live refresh: coins/markets every 30s, the slower categories+trending
+   every 120s offset by 15s so they never share a tick with markets.
+   Steady state = 2 + 0.5 + 0.5 = 3 CoinGecko calls/min — the same total as
+   the old all-endpoints-every-60s scheme, but the main numbers are 2x fresher
+   and far from free-API rate limits (10s all-endpoints would be 18/min). */
+const REFRESH = { coinsMs: 30000, slowMs: 120000, slowOffsetMs: 15000 };
+/* Progressive 429 backoff: 60s, then 120s, capped there; a longer
+   Retry-After from CoinGecko wins (capped at 5 min so we always retry). */
+function backoffDelayMs(level, retryAfterSec) {
+  const base = Math.min(120000, 60000 * Math.pow(2, Math.max(0, level - 1)));
+  const ra = Number(retryAfterSec);
+  return Number.isFinite(ra) && ra > 0 ? Math.min(300000, Math.max(base, ra * 1000)) : base;
+}
 
 /* Transparent, hand-curated sector map (CoinGecko coin id -> sector).
    Anything unmapped lands in "Other Solana" rather than being forced into a narrative. */
@@ -370,14 +383,96 @@ async function cgFetch(path, apiKey) {
   if (res.status === 429) {
     const retryAfter = Number(res.headers?.get?.("Retry-After"));
     const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? ` Retry after about ${Math.ceil(retryAfter)}s.` : "";
-    throw new Error(`CoinGecko rate limit hit (HTTP 429). Add a free demo API key above, or wait a minute and retry.${wait}`);
+    const err = new Error(`CoinGecko rate limit hit (HTTP 429). Add a free demo API key above, or wait a minute and retry.${wait}`);
+    err.status = 429;
+    if (Number.isFinite(retryAfter) && retryAfter > 0) err.retryAfter = retryAfter;
+    throw err;
   }
-  if (res.status === 401 || res.status === 403) throw new Error(`CoinGecko rejected the request (HTTP ${res.status}) — the demo API key may be invalid. Clear it or paste a valid free key.`);
-  if (!res.ok) throw new Error(`CoinGecko API error HTTP ${res.status}. Retry in a moment.`);
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error(`CoinGecko rejected the request (HTTP ${res.status}) — the demo API key may be invalid. Clear it or paste a valid free key.`);
+    err.status = res.status;
+    throw err;
+  }
+  if (!res.ok) {
+    const err = new Error(`CoinGecko API error HTTP ${res.status}. Retry in a moment.`);
+    err.status = res.status;
+    throw err;
+  }
   try { return await res.json(); }
   catch (_) { throw new Error("CoinGecko returned an unreadable response. Retry in a moment."); }
 }
 
+const ENDPOINTS = {
+  coins: "/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=1&price_change_percentage=24h,7d&sparkline=true",
+  categories: "/coins/categories",
+  trending: "/search/trending"
+};
+/* Fetch only the parts that are due (coins and/or slow=categories+trending)
+   and merge into prevData. A failed part keeps its previous values with an
+   honest stale warning — the page never blanks or invents numbers on a
+   refresh failure. Throws only when there is no usable coins data at all. */
+async function fetchParts(apiKey, parts, prevData) {
+  const keys = [];
+  if (parts.coins) keys.push("coins");
+  if (parts.slow) keys.push("categories", "trending");
+  const settled = await Promise.allSettled(keys.map((k) => cgFetch(ENDPOINTS[k], apiKey)));
+  const now = Date.now();
+  const data = {
+    coins: prevData?.coins, categories: prevData?.categories || [],
+    trending: prevData?.trending, warnings: [],
+    fetchedAt: prevData?.fetchedAt || now, slowAt: prevData?.slowAt || null,
+    coinsOk: false, slowOk: false, rateLimited: false, retryAfter: null, staleCoins: false
+  };
+  const noteErr = (err) => {
+    if (err?.status === 429) {
+      data.rateLimited = true;
+      if (err.retryAfter) data.retryAfter = Math.max(data.retryAfter || 0, err.retryAfter);
+    }
+  };
+  settled.forEach((result, i) => {
+    const key = keys[i];
+    if (result.status === "fulfilled") {
+      if (key === "coins") {
+        if (Array.isArray(result.value) && result.value.length) {
+          data.coins = result.value; data.fetchedAt = now; data.coinsOk = true;
+        } else data.warnings.push("Coin refresh returned an unexpected shape — showing previous data.");
+      } else if (key === "categories") {
+        if (Array.isArray(result.value)) { data.categories = result.value; data.slowOk = true; }
+        else data.warnings.push("Global sector comparison unavailable: unexpected response shape.");
+      } else {
+        if (Array.isArray(result.value?.coins)) { data.trending = result.value; data.slowOk = true; }
+        else { if (!prevData?.trending) data.trending = undefined; data.warnings.push("Trending unavailable: unexpected response shape."); }
+      }
+    } else {
+      noteErr(result.reason);
+      if (key === "coins") {
+        data.coinsError = result.reason;
+        if (Array.isArray(prevData?.coins) && prevData.coins.length) {
+          data.staleCoins = true;
+          data.warnings.push(`Live coin refresh failed (${result.reason.message}) Showing last good data from ${new Date(data.fetchedAt).toLocaleTimeString()}.`);
+        }
+      } else {
+        const label = key === "categories" ? "Global sector comparison" : "Trending";
+        const kept = key === "categories" ? prevData?.categories?.length : prevData?.trending;
+        data.warnings.push(kept
+          ? `${label} refresh failed — showing previous values.`
+          : `${label} unavailable: ${result.reason.message}`);
+      }
+    }
+  });
+  if (!parts.coins && prevData?.staleCoins) {
+    data.staleCoins = true;
+    data.warnings.unshift(...(prevData.warnings || []).filter((w) => w.includes("last good data")));
+  }
+  if (parts.slow && data.slowOk) data.slowAt = now;
+  if (!Array.isArray(data.coins) || !data.coins.length)
+    throw data.coinsError || new Error("CoinGecko returned no Solana market data. Retry in a moment.");
+  try {
+    const { coinsError, coinsOk, slowOk, rateLimited, retryAfter, staleCoins, ...cacheable } = data;
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ at: data.fetchedAt, data: cacheable }));
+  } catch (_) {}
+  return data;
+}
 async function loadData(apiKey, force) {
   if (!force) {
     try {
@@ -386,28 +481,7 @@ async function loadData(apiKey, force) {
         return { ...cached.data, cachedAt: cached.at, warnings: cached.data.warnings || [] };
     } catch (_) { /* cache is best-effort */ }
   }
-  const jobs = [
-    ["coins", "/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=1&price_change_percentage=24h,7d&sparkline=true"],
-    ["categories", "/coins/categories"],
-    ["trending", "/search/trending"]
-  ];
-  const settled = await Promise.allSettled(jobs.map(([, path]) => cgFetch(path, apiKey)));
-  const data = { warnings: [], fetchedAt: Date.now() };
-  settled.forEach((result, i) => {
-    const key = jobs[i][0];
-    if (result.status === "fulfilled") data[key] = result.value;
-    else if (key === "coins") data.coinsError = result.reason;
-    else data.warnings.push(`${key === "categories" ? "Global sector comparison" : "Trending"} unavailable: ${result.reason.message}`);
-  });
-  if (!Array.isArray(data.coins) || !data.coins.length)
-    throw data.coinsError || new Error("CoinGecko returned no Solana market data. Retry in a moment.");
-  if (!Array.isArray(data.categories)) { data.categories = []; data.warnings.push("Global sector comparison unavailable: unexpected response shape."); }
-  if (data.trending !== undefined && !Array.isArray(data.trending?.coins)) {
-    data.trending = undefined;
-    data.warnings.push("Trending unavailable: unexpected response shape.");
-  }
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data: { ...data, coinsError: undefined } })); } catch (_) {}
-  return data;
+  return fetchParts(apiKey, { coins: true, slow: true }, readCache());
 }
 function readCache() {
   try {
@@ -422,6 +496,8 @@ const ageText = (at) => {
     : `${Math.floor(mins / 60)}h ${mins % 60}m ago`;
 };
 
+let prevMetrics = null;
+let prevInsightTexts = [];
 function render(data) {
   const a = analyse(data.coins);
   const when = new Date(data.fetchedAt || Date.now()).toLocaleString();
@@ -446,22 +522,32 @@ function render(data) {
     : "Sector data unavailable in this snapshot.";
 
   const solSpark = a.sol?.sparkline_in_7d?.price;
+  /* Live flash: highlight KPI cards whose headline number just changed. */
+  const metrics = {
+    sol: num(a.sol?.current_price), total: a.total,
+    breadth: a.breadth === null ? null : Math.round(a.breadth), volume: a.volume
+  };
+  const flashCls = (key) => {
+    if (!prevMetrics || metrics[key] === null || prevMetrics[key] === null) return "";
+    if (metrics[key] === prevMetrics[key]) return "";
+    return metrics[key] > prevMetrics[key] ? " flash-up" : " flash-down";
+  };
   document.getElementById("kpis").innerHTML = `
-    <div class="kpi card"><div class="label">SOL price</div>
+    <div class="kpi card${flashCls("sol")}"><div class="label">SOL price</div>
       <div class="kpi-row"><div><div class="value">${fmtPrice(a.sol?.current_price)}</div>
       <div class="delta"><span class="${cls(a.sol?.price_change_percentage_24h_in_currency)}">${fmtPct(a.sol?.price_change_percentage_24h_in_currency)} 24h</span> · <span class="${cls(a.sol?.price_change_percentage_7d_in_currency)}">${fmtPct(a.sol?.price_change_percentage_7d_in_currency)} 7d</span></div></div>
       ${sparkSvg(solSpark, cls(a.sol?.price_change_percentage_7d_in_currency) === "neg" ? "#ff6b7a" : "#14f195", 110, 40)}</div></div>
-    <div class="kpi card"><div class="label">Solana universe mcap</div><div class="value">${fmtUsd(a.total)}</div>
+    <div class="kpi card${flashCls("total")}"><div class="label">Solana universe mcap</div><div class="value">${fmtUsd(a.total)}</div>
       <div class="delta muted">${a.universe.length} coins · ${a.excludedCount} stables/wrapped excluded${a.droppedCount ? ` · ${a.droppedCount} without market cap dropped` : ""}</div></div>
-    <div class="kpi card gauge-card"><div class="label">Breadth — coins green 24h</div>
+    <div class="kpi card${flashCls("breadth")} gauge-card"><div class="label">Breadth — coins green 24h</div>
       ${breadthGauge(a.breadth)}
       <div class="delta muted">${a.breadthCount[0]} of ${a.breadthCount[1]} coins with 24h data up today (${a.universe.length} tracked)</div></div>
-    <div class="kpi card"><div class="label">24h volume</div><div class="value">${fmtUsd(a.volume)}</div>
+    <div class="kpi card${flashCls("volume")}"><div class="label">24h volume</div><div class="value">${fmtUsd(a.volume)}</div>
       <div class="delta muted">vol/mcap heat ${a.total ? (100 * a.volume / a.total).toFixed(1) + "%" : "—"} across universe</div></div>`;
 
   const insights = buildInsights(a, data.categories);
   document.getElementById("insights").innerHTML = insights.length
-    ? insights.map((i, idx) => `<article class="insight card" style="--sector:${i.sector ? colorOf(i.sector) : "#8a94ad"}">
+    ? insights.map((i, idx) => `<article class="insight card${prevInsightTexts[idx] && prevInsightTexts[idx] !== i.text ? " flash-up" : ""}" style="--sector:${i.sector ? colorOf(i.sector) : "#8a94ad"}">
         <div class="insight-tag">${esc(i.tag)}</div>
         <h3>${esc(i.title)}</h3>
         <p>${esc(i.text)}</p>
@@ -552,6 +638,8 @@ function render(data) {
   noteEl.value = buildNote(a, when);
   noteEl.style.height = "auto";
   noteEl.style.height = noteEl.scrollHeight + "px"; // whole note visible, no inner scroll
+  prevMetrics = metrics;
+  prevInsightTexts = insights.map((i) => i.text);
 }
 
 function showSkeleton() {
@@ -562,23 +650,64 @@ function showSkeleton() {
 }
 
 let loading = false;
-async function main(force) {
-  if (loading) return false;
+const refreshState = {
+  data: null, nextCoinsDue: 0, nextSlowDue: 0,
+  backoffLevel: 0, backoffUntil: 0, started: false
+};
+function scheduleAfter(result, parts, manual) {
+  const now = Date.now();
+  if (result?.rateLimited) {
+    refreshState.backoffLevel += 1;
+    const delay = backoffDelayMs(refreshState.backoffLevel, result.retryAfter);
+    refreshState.backoffUntil = now + delay;
+    refreshState.nextCoinsDue = Math.max(refreshState.nextCoinsDue, refreshState.backoffUntil);
+    refreshState.nextSlowDue = Math.max(refreshState.nextSlowDue, refreshState.backoffUntil + REFRESH.slowOffsetMs);
+    return;
+  }
+  refreshState.backoffLevel = 0;
+  refreshState.backoffUntil = 0;
+  if (parts.coins)
+    refreshState.nextCoinsDue = now + (result?.coinsOk || result?.ok ? REFRESH.coinsMs : 60000);
+  if (parts.slow)
+    refreshState.nextSlowDue = now + REFRESH.slowMs + (manual ? REFRESH.slowOffsetMs : 0);
+}
+async function refresh(parts, manual) {
+  if (loading) return null;
   loading = true;
   const btn = document.getElementById("refresh");
   const input = document.getElementById("apiKey");
   const apiKey = input.value.trim();
   try { if (apiKey) localStorage.setItem("snr-key", apiKey); else localStorage.removeItem("snr-key"); } catch (_) {}
-  btn.disabled = true; btn.textContent = "Fetching…";
-  document.getElementById("status").textContent = "Fetching live CoinGecko data…";
+  if (manual) {
+    btn.disabled = true; btn.textContent = "Fetching…";
+    document.getElementById("status").textContent = "Fetching live CoinGecko data…";
+  }
   if (!document.querySelector("#sectors .sector:not(.skeleton)")) showSkeleton();
-  let ok = false;
+  let result = null;
   try {
-    render(await loadData(apiKey, force));
-    ok = true;
+    const data = manual === "initial"
+      ? await loadData(apiKey, false)
+      : await fetchParts(apiKey, parts, refreshState.data || readCache());
+    refreshState.data = data;
+    render(data);
+    result = {
+      ok: true, coinsOk: data.coinsOk !== false && !data.staleCoins,
+      rateLimited: !!data.rateLimited, retryAfter: data.retryAfter || null,
+      cachedAt: data.cachedAt || null, fetchedAt: data.fetchedAt
+    };
+    if (manual === "initial" && data.cachedAt) {
+      // Cached snapshot shown instantly; go live on the normal cadence from
+      // the snapshot time (soon if it is already older than one cycle).
+      const now = Date.now();
+      refreshState.nextCoinsDue = Math.min(now + REFRESH.coinsMs, Math.max(now + 3000, data.cachedAt + REFRESH.coinsMs));
+      refreshState.nextSlowDue = refreshState.nextCoinsDue + REFRESH.slowMs + REFRESH.slowOffsetMs;
+      result.fromCache = true;
+    }
   } catch (err) {
-    const cached = readCache();
-    if (cached) {
+    result = { ok: false, coinsOk: false, rateLimited: err?.status === 429, retryAfter: err?.retryAfter || null };
+    const cached = refreshState.data || readCache();
+    if (cached?.coins) {
+      refreshState.data = cached;
       render(cached);
       document.getElementById("status").textContent += ` · Live fetch failed: ${err.message}`;
     } else {
@@ -596,9 +725,13 @@ async function main(force) {
     }
   } finally {
     loading = false;
-    btn.disabled = false; btn.textContent = "↻ Refresh live data";
+    if (manual) { btn.disabled = false; btn.textContent = "↻ Refresh live data"; }
   }
-  return ok;
+  if (!result.fromCache) scheduleAfter(result, parts, !!manual);
+  return result;
+}
+function main(force) {
+  return refresh({ coins: true, slow: true }, force ? true : "initial");
 }
 
 if (typeof document !== "undefined") {
@@ -621,23 +754,51 @@ if (typeof document !== "undefined") {
       else document.getElementById("copyStatus").textContent = "Copy blocked by the browser — the note is selected, press Ctrl/Cmd+C.";
     }
   });
-  main(false);
-  // Auto-refresh every 60s (visible tab only) so the radar stays live
-  // without hammering the free API. Countdown shown in the controls.
-  const AUTO_SECONDS = 60;
-  let countdown = AUTO_SECONDS;
+  /* Smart live refresh scheduler (1s tick):
+     coins every 30s, categories+trending every 120s offset by 15s,
+     paused while the tab is hidden, progressive backoff on 429.
+     Steady state 3 CoinGecko calls/min — same total as the old 60s scheme. */
   const autoEl = document.getElementById("autoRefresh");
-  setInterval(() => {
-    if (document.hidden) return; // pause while tab is in background
-    if (loading) { if (autoEl) autoEl.textContent = "Auto-refresh on · updating…"; return; }
-    countdown -= 1;
-    if (countdown <= 0) {
-      countdown = AUTO_SECONDS;
-      // Back off after a failed cycle (e.g. 429) instead of retrying every 60s.
-      main(true).then((ok) => { if (!ok) countdown = Math.max(countdown, 300); });
+  const agoSec = (at) => Math.max(0, Math.round((Date.now() - at) / 1000));
+  function tickText() {
+    if (!autoEl) return;
+    const now = Date.now();
+    const fetchedAt = refreshState.data?.fetchedAt;
+    const updated = fetchedAt ? `updated ${agoSec(fetchedAt)}s ago` : "loading";
+    if (document.hidden) { autoEl.textContent = `Auto-refresh paused (tab hidden) · ${updated}`; return; }
+    if (loading) { autoEl.textContent = `Auto-refresh on · updating… · ${updated}`; return; }
+    if (refreshState.backoffUntil > now) {
+      autoEl.textContent = `Rate-limited by CoinGecko · showing last good data · ${updated} · retry in ${Math.ceil((refreshState.backoffUntil - now) / 1000)}s`;
+      return;
     }
-    if (autoEl) autoEl.textContent = `Auto-refresh on · next update in ${countdown}s`;
+    const nextIn = refreshState.nextCoinsDue
+      ? Math.max(0, Math.ceil((refreshState.nextCoinsDue - now) / 1000)) : REFRESH.coinsMs / 1000;
+    autoEl.textContent = `Live · ${updated} · next update in ${nextIn}s · coins every 30s`;
+  }
+  setInterval(() => {
+    tickText();
+    if (document.hidden || loading || !refreshState.started) return;
+    const now = Date.now();
+    if (refreshState.backoffUntil > now) return;
+    const parts = {
+      coins: refreshState.nextCoinsDue > 0 && now >= refreshState.nextCoinsDue,
+      slow: refreshState.nextSlowDue > 0 && now >= refreshState.nextSlowDue
+    };
+    if (parts.coins || parts.slow) refresh(parts, false).then(tickText);
   }, 1000);
-  document.getElementById("refresh").addEventListener("click", () => { countdown = AUTO_SECONDS; });
+  document.addEventListener("visibilitychange", () => {
+    tickText();
+    if (document.hidden || loading || !refreshState.started) return;
+    const now = Date.now();
+    if (refreshState.backoffUntil > now) return;
+    // Back in view: refresh immediately if the coins data is stale.
+    const fetchedAt = refreshState.data?.fetchedAt || 0;
+    const parts = {
+      coins: now - fetchedAt >= REFRESH.coinsMs || now >= refreshState.nextCoinsDue,
+      slow: refreshState.nextSlowDue > 0 && now >= refreshState.nextSlowDue
+    };
+    if (parts.coins || parts.slow) refresh(parts, false).then(tickText);
+  });
+  main(false).then(() => { refreshState.started = true; tickText(); });
 }
-if (typeof module !== "undefined") module.exports = { analyse, buildNote, buildInsights, isExcluded, sectorOf, weightedChange, sectorSpark, esc, sparkSvg, fmtUsd, fmtPrice, fmtPct, fmtScore, SECTOR_MAP };
+if (typeof module !== "undefined") module.exports = { REFRESH, backoffDelayMs, analyse, buildNote, buildInsights, isExcluded, sectorOf, weightedChange, sectorSpark, esc, sparkSvg, fmtUsd, fmtPrice, fmtPct, fmtScore, SECTOR_MAP };

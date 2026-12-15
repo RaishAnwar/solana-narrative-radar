@@ -34,7 +34,7 @@ Or deploy the folder as-is to any static host (GitHub Pages, Netlify, Vercel, Cl
 
 ### Optional: free CoinGecko demo API key
 
-The app works keyless against CoinGecko's public endpoints (lower rate limits). For reliable refreshes, get a **free demo key** at <https://www.coingecko.com/en/api> and either:
+The app works keyless against CoinGecko's public endpoints (lower rate limits). Smart refresh keeps it live without hammering the free API: coins/markets every 30s, categories + trending every 120s staggered by 15s (3 calls/min steady state), paused while the tab is hidden, with progressive 60s→120s backoff on HTTP 429 that keeps the last good data on screen, age-labelled. For reliable refreshes, get a **free demo key** at <https://www.coingecko.com/en/api> and either:
 
 paste it into the key box on the page (stored only in your browser `localStorage`, never sent anywhere except CoinGecko's API header). See `.env.example` for the credential name; a static site has no server-side env, so no key ever lives in this repo.
 
