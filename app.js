@@ -291,6 +291,79 @@ const fmtScore = (v) => { v = num(v); return v === null ? "—" : (v >= 0 ? "+" 
 const cls = (v) => { v = num(v); return v === null ? "flat" : v > 0 ? "pos" : v < 0 ? "neg" : "flat"; };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 
+
+/* ---- Onchain Pulse: trending Solana DEX pools (GeckoTerminal) ----
+   GeckoTerminal is CoinGecko's onchain product; its public API is keyless.
+   This block is fully isolated: any failure hides the section and can
+   never affect the CoinGecko dashboard above/below it. */
+const PULSE_URL = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools";
+const PULSE_MS = 120000;
+const DEX_LABELS = { pumpswap: "PumpSwap", raydium: "Raydium", "raydium-clmm": "Raydium CLMM",
+  meteora: "Meteora", "meteora-dlmm": "Meteora DLMM", "meteora-damm-v2": "Meteora DAMM v2", orca: "Orca", "orca-whirlpools": "Orca",
+  lifinity: "Lifinity", phoenix: "Phoenix", openbook: "OpenBook", fluxbeam: "FluxBeam" };
+const dexLabel = (id) => {
+  const s = String(id || "").trim().toLowerCase();
+  if (!s) return "DEX";
+  return DEX_LABELS[s] || s.split(/[-_]/).map((w) => w ? w[0].toUpperCase() + w.slice(1) : w).join(" ");
+};
+const strNum = (v) => { const n = typeof v === "string" ? Number(v) : v; return num(n); };
+function fmtAge(createdAt, nowMs) {
+  const t = Date.parse(createdAt);
+  if (!Number.isFinite(t)) return "—";
+  const mins = Math.max(0, Math.floor(((nowMs ?? Date.now()) - t) / 60000));
+  if (mins < 60) return mins + "m old";
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 48) return hrs + "h old";
+  const days = Math.floor(hrs / 24);
+  return days < 365 ? days + "d old" : (days / 365).toFixed(1) + "y old";
+}
+/* Normalise a GeckoTerminal trending_pools payload into display rows.
+   Malformed entries are dropped, never repaired with invented numbers. */
+function parsePools(json, limit = 8) {
+  const rows = Array.isArray(json?.data) ? json.data : [];
+  const pools = [];
+  for (const row of rows) {
+    const a = row?.attributes;
+    if (!a || typeof a.name !== "string" || !a.name.trim()) continue;
+    const tx = a.transactions?.h24 || {};
+    pools.push({
+      name: a.name.trim(),
+      dex: dexLabel(row?.relationships?.dex?.data?.id),
+      liquidity: strNum(a.reserve_in_usd),
+      volume24h: strNum(a.volume_usd?.h24),
+      buys24h: num(tx.buys), sells24h: num(tx.sells),
+      change24h: strNum(a.price_change_percentage?.h24),
+      createdAt: typeof a.pool_created_at === "string" ? a.pool_created_at : null
+    });
+    if (pools.length >= limit) break;
+  }
+  return pools;
+}
+/* One plain-English read from the pool data itself (descriptive only). */
+function poolTakeaway(pools, nowMs) {
+  const list = Array.isArray(pools) ? pools : [];
+  if (!list.length) return "";
+  const buys = list.reduce((s, p) => s + (num(p.buys24h) || 0), 0);
+  const sells = list.reduce((s, p) => s + (num(p.sells24h) || 0), 0);
+  const total = buys + sells;
+  const hot = [...list].filter((p) => num(p.volume24h) !== null)
+    .sort((x, y) => y.volume24h - x.volume24h)[0];
+  const fresh = list.filter((p) => {
+    const t = Date.parse(p.createdAt);
+    return Number.isFinite(t) && ((nowMs ?? Date.now()) - t) < 7 * 86400000;
+  }).length;
+  const parts = [];
+  if (total > 0) {
+    const buyShare = Math.round((100 * buys) / total);
+    const pressure = buyShare >= 55 ? "Buyers are pressing"
+      : buyShare <= 45 ? "Sellers are pressing" : "Buy and sell pressure is balanced";
+    parts.push(`${pressure}: ${buyShare}% of the ${total.toLocaleString("en-US")} trades in Solana's top trending pools over 24h are buys (${buys.toLocaleString("en-US")} buys vs ${sells.toLocaleString("en-US")} sells).`);
+  }
+  if (hot) parts.push(`Deepest activity: ${hot.name} on ${hot.dex} (${fmtUsd(hot.volume24h)} traded in 24h).`);
+  if (fresh) parts.push(`${fresh} of these ${list.length} pools ${fresh === 1 ? "is" : "are"} under a week old — fresh launches are where the action is, and where the risk is.`);
+  return parts.join(" ");
+}
+
 /* Inline SVG sparkline from a numeric series (nulls skipped). */
 function sparkSvg(series, color, w = 120, h = 34) {
   if (!Array.isArray(series)) return "";
@@ -734,6 +807,51 @@ function main(force) {
   return refresh({ coins: true, slow: true }, force ? true : "initial");
 }
 
+
+/* Onchain Pulse loader — independent of the CoinGecko refresh cycle.
+   Timeout + any error/bad shape: keep last good pools if we have them
+   (labelled), otherwise hide the section. Never throws into the page. */
+let pulseLoadedAt = 0;
+async function loadPulse() {
+  const section = document.getElementById("pulse");
+  if (!section) return;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
+  try {
+    const res = await fetch(PULSE_URL, { headers: { Accept: "application/json" }, signal: ctrl?.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const pools = parsePools(await res.json(), 8);
+    if (!pools.length) throw new Error("empty");
+    pulseLoadedAt = Date.now();
+    document.getElementById("pulseTakeaway").textContent = poolTakeaway(pools);
+    document.getElementById("pulseGrid").innerHTML = pools.map((p) => {
+      const tx = p.buys24h !== null && p.sells24h !== null
+        ? `${p.buys24h.toLocaleString("en-US")} buys · ${p.sells24h.toLocaleString("en-US")} sells` : "—";
+      const buyShare = p.buys24h !== null && p.sells24h !== null && (p.buys24h + p.sells24h) > 0
+        ? Math.round((100 * p.buys24h) / (p.buys24h + p.sells24h)) : null;
+      return `<article class="pool card">
+        <div class="pool-top"><h3>${esc(p.name)}</h3><span class="pool-dex">${esc(p.dex)}</span></div>
+        <div class="pool-change ${cls(p.change24h)}">${fmtPct(p.change24h)} <span class="pool-change-l">24h</span></div>
+        <div class="pool-stats">
+          <div><span class="stat-v">${fmtUsd(p.liquidity)}</span><span class="stat-l">liquidity</span></div>
+          <div><span class="stat-v">${fmtUsd(p.volume24h)}</span><span class="stat-l">24h volume</span></div>
+          <div><span class="stat-v">${fmtAge(p.createdAt)}</span><span class="stat-l">pool age</span></div>
+          <div><span class="stat-v">${buyShare === null ? "—" : buyShare + "% buys"}</span><span class="stat-l">buy pressure</span></div>
+        </div>
+        <div class="meta">${esc(tx)} in 24h</div>
+      </article>`;
+    }).join("");
+    document.getElementById("pulseStatus").textContent =
+      `Live onchain data · updated ${new Date(pulseLoadedAt).toLocaleTimeString()} · refreshes every 2 min`;
+    section.classList.remove("hidden");
+  } catch (_) {
+    if (pulseLoadedAt) {
+      document.getElementById("pulseStatus").textContent =
+        `Onchain refresh failed — showing pools from ${new Date(pulseLoadedAt).toLocaleTimeString()}`;
+    } else section.classList.add("hidden");
+  } finally { if (timer) clearTimeout(timer); }
+}
+
 if (typeof document !== "undefined") {
   try { document.getElementById("apiKey").value = localStorage.getItem("snr-key") || ""; } catch (_) {}
   document.getElementById("refresh").addEventListener("click", () => main(true));
@@ -800,5 +918,11 @@ if (typeof document !== "undefined") {
     if (parts.coins || parts.slow) refresh(parts, false).then(tickText);
   });
   main(false).then(() => { refreshState.started = true; tickText(); });
+  /* Onchain Pulse runs on its own slow cadence, paused while hidden. */
+  loadPulse();
+  setInterval(() => { if (!document.hidden) loadPulse(); }, PULSE_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && Date.now() - pulseLoadedAt >= PULSE_MS) loadPulse();
+  });
 }
-if (typeof module !== "undefined") module.exports = { REFRESH, backoffDelayMs, analyse, buildNote, buildInsights, isExcluded, sectorOf, weightedChange, sectorSpark, esc, sparkSvg, fmtUsd, fmtPrice, fmtPct, fmtScore, SECTOR_MAP };
+if (typeof module !== "undefined") module.exports = { REFRESH, backoffDelayMs, parsePools, poolTakeaway, fmtAge, dexLabel, PULSE_URL, PULSE_MS, analyse, buildNote, buildInsights, isExcluded, sectorOf, weightedChange, sectorSpark, esc, sparkSvg, fmtUsd, fmtPrice, fmtPct, fmtScore, SECTOR_MAP };

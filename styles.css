@@ -207,3 +207,20 @@ td,th{font-variant-numeric:tabular-nums}
 .flash-up{animation:flashUp 1.4s ease-out}
 .flash-down{animation:flashDown 1.4s ease-out}
 @media (prefers-reduced-motion:reduce){.flash-up,.flash-down{animation:none}}
+
+/* Onchain Pulse — trending Solana DEX pools */
+.pulse-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px;margin-top:16px}
+.pool{padding:16px 18px;font-variant-numeric:tabular-nums;transition:transform .18s ease,border-color .18s ease}
+.pool:hover{transform:translateY(-2px);border-color:rgba(20,241,149,.35)}
+.pool-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.pool h3{margin:0;font-size:16px;line-height:1.3;word-break:break-word}
+.pool-dex{flex:none;font-size:11px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--accent2);
+  border:1px solid rgba(20,241,149,.35);border-radius:99px;padding:3px 9px;background:rgba(20,241,149,.07)}
+.pool-change{font-size:22px;font-weight:850;margin:10px 0 12px}
+.pool-change-l{font-size:12px;font-weight:650;color:var(--muted)}
+.pool-stats{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px;margin-bottom:10px}
+.pulse-foot{margin-top:14px;line-height:1.6}
+@media (prefers-reduced-motion:reduce){.pool{transition:none}.pool:hover{transform:none}}
+@media (max-width:560px){.pulse-grid{grid-template-columns:1fr 1fr;gap:10px}.pool{padding:13px 14px}
+  .pool h3{font-size:14px}.pool-change{font-size:18px}.pool-stats{grid-template-columns:1fr;gap:7px}}
+@media (max-width:380px){.pulse-grid{grid-template-columns:1fr}}
