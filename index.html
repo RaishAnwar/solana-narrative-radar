@@ -10,7 +10,7 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Solana Narrative Radar — where Solana money is rotating, live">
-<meta property="og:description" content="Live CoinGecko sector-rotation dashboard for the Solana ecosystem: leaderboard, breadth, Solana-vs-global gap and an auto-written market note.">
+<meta property="og:description" content="Live CoinGecko sector-rotation dashboard for the Solana ecosystem: narrative-shift insights, leaderboard, breadth, Solana-vs-global gap and an auto-written market note.">
 <meta name="twitter:card" content="summary">
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -24,13 +24,15 @@
     <div id="verdict" class="verdict">Scanning the ecosystem…</div>
   </div>
   <div class="controls card">
-    <label for="apiKey">CoinGecko demo API key <span class="hint">(optional · stays in your browser)</span></label>
-    <input id="apiKey" type="password" placeholder="CG-…" autocomplete="off" spellcheck="false">
     <button id="refresh" type="button">↻ Refresh live data</button>
     <p id="status" class="status" role="status" aria-live="polite">Loading…</p>
     <p id="autoRefresh" class="hint" aria-live="off">Auto-refresh on · next update in 60s</p>
-    <p class="hint">Saved only in this browser; clear the box and press Refresh to remove it.</p>
-    <p class="hint">Free key: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">coingecko.com/en/api</a> — avoids rate limits.</p>
+    <details class="key-details">
+      <summary>Rate-limited? Add a free CoinGecko key <span class="hint">(optional)</span></summary>
+      <label for="apiKey">CoinGecko demo API key <span class="hint">(stays in your browser)</span></label>
+      <input id="apiKey" type="password" placeholder="CG-…" autocomplete="off" spellcheck="false">
+      <p class="hint">No key needed to use this page. A free key only raises CoinGecko rate limits: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">coingecko.com/en/api</a>. Saved only in this browser; clear the box and press Refresh to remove it.</p>
+    </details>
   </div>
 </header>
 
@@ -39,6 +41,14 @@
   <section id="partial" class="partial hidden" role="status"></section>
 
   <section class="kpis" id="kpis" aria-label="Key numbers"></section>
+
+  <section class="panel insights-panel">
+    <div class="panel-head">
+      <h2>Narrative shift — what changed, in plain English</h2>
+      <p class="note">Auto-generated from the live numbers below: who leads rotation and which coin drives it, who is gaining or losing share (approximate 24h share change from weighted moves), market breadth regime, and where Solana beats its global sector. Each card is copy-ready for a thread or recap. Descriptive, not predictive.</p>
+    </div>
+    <div id="insights" class="insights"></div>
+  </section>
 
   <section class="panel">
     <div class="panel-head">
@@ -98,6 +108,7 @@
       <li><b>Exclusions:</b> stablecoins, wrapped/bridged BTC/ETH/SOL and tokenized stocks (xStocks) are excluded. They dominate the raw category market cap and move ~0%, which would drown every narrative signal. Full list in <code>app.js</code>.</li>
       <li><b>Sector map:</b> transparent, hand-curated id→sector map in <code>app.js</code> (<code>SECTOR_MAP</code>). Unmapped coins land in “Other Solana” — nothing is forced into a narrative.</li>
       <li><b>Sector sparklines</b> are market-cap-weighted indexes of member coins' 7d CoinGecko sparklines, normalised to 100 at the start of the window.</li>
+      <li><b>Narrative-shift insights</b> are computed from the same figures: driver = coin contributing most percentage points to its sector's weighted 24h move; share change is approximated as share<sub>now</sub> − share<sub>now</sub> × (1+universe 24h)/(1+sector 24h), and labelled approximate. Signal strength: |rotation score| ≥ 3 strong, ≥ 1.5 moderate, else weak.</li>
       <li><b>No fake data:</b> if the API fails and no cached snapshot exists, you get an error, not invented numbers. Cached snapshots are labelled with age; partial failures (e.g. trending down) are flagged, not hidden.</li>
       <li><b>Not financial advice.</b> Rotation scores describe what already moved; they do not predict returns.</li>
     </ul>

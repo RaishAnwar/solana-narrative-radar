@@ -131,6 +131,7 @@ function analyse(coins) {
     if (!bySector.has(s)) bySector.set(s, []);
     bySector.get(s).push(c);
   }
+  const universeW24 = weightedChange(universe, "price_change_percentage_24h_in_currency");
   const sectors = [...bySector.entries()].map(([name, members]) => {
     const sorted = [...members].sort((a, b) => b.market_cap - a.market_cap);
     const mcap = sorted.reduce((s, c) => s + c.market_cap, 0);
@@ -139,9 +140,22 @@ function analyse(coins) {
     const withChange = sorted.filter((c) => num(c.price_change_percentage_24h_in_currency) !== null);
     const green = withChange.filter((c) => c.price_change_percentage_24h_in_currency > 0).length;
     const volume = sorted.reduce((s, c) => s + (num(c.total_volume) || 0), 0);
+    const share = total ? (mcap / total) * 100 : 0;
+    /* Approximate share 24h ago from weighted moves: share_now = share_then x
+       (1+sector)/(1+universe). Labelled approximate wherever shown. */
+    const shareDelta = w24 !== null && universeW24 !== null && (1 + w24 / 100) > 0
+      ? share - share * (1 + universeW24 / 100) / (1 + w24 / 100) : null;
+    /* Driver = coin contributing most (pp) to the sector's weighted 24h move. */
+    let driver = null;
+    for (const c of sorted) {
+      const ch = num(c.price_change_percentage_24h_in_currency);
+      if (ch === null || !mcap) continue;
+      const contribution = (c.market_cap / mcap) * ch;
+      if (!driver || Math.abs(contribution) > Math.abs(driver.contribution))
+        driver = { coin: c, contribution, change: ch };
+    }
     return {
-      name, coins: sorted, mcap, volume,
-      share: total ? (mcap / total) * 100 : 0,
+      name, coins: sorted, mcap, volume, share, shareDelta, driver,
       w24, w7,
       score: w24 === null && w7 === null ? null : (w24 ?? 0) + 0.35 * (w7 ?? 0),
       breadth: withChange.length ? (green / withChange.length) * 100 : null,
@@ -163,6 +177,7 @@ function analyse(coins) {
     breadth: withChange.length ? (greenAll / withChange.length) * 100 : null,
     breadthCount: [greenAll, withChange.length],
     volume: universe.reduce((s, c) => s + (num(c.total_volume) || 0), 0),
+    universeW24,
     excludedCount: list.filter((c) => c && isExcluded(c)).length,
     droppedCount: list.length - universe.length - list.filter((c) => c && isExcluded(c)).length
   };
@@ -180,6 +195,66 @@ function buildNote(a, when) {
     `Data: CoinGecko solana-ecosystem category, stablecoins/wrapped/tokenized stocks excluded. Not financial advice.`
   ];
   return lines.filter(Boolean).join("\n\n");
+}
+/* Narrative Shift insight cards: plain-English, computed only from the same
+   live numbers shown on the page. No prediction, no invented figures. */
+function buildInsights(a, categories) {
+  const ranked = a.sectors.filter((s) => s.name !== "SOL (benchmark)" && s.name !== "Other Solana" && s.score !== null);
+  if (!ranked.length) return [];
+  const top = ranked[0], bottom = ranked[ranked.length - 1];
+  const insights = [];
+  const strength = Math.abs(top.score) >= 3 ? "Strong" : Math.abs(top.score) >= 1.5 ? "Moderate" : "Weak";
+  const breadthWord = top.breadth === null ? "breadth unknown"
+    : top.breadth >= 60 ? `broad — ${top.breadth.toFixed(0)}% of its coins are green`
+    : top.breadth <= 40 ? `narrow — only ${top.breadth.toFixed(0)}% of its coins are green, so a few names carry it`
+    : `mixed — ${top.breadth.toFixed(0)}% of its coins are green`;
+  const driverText = top.driver
+    ? ` Biggest driver: ${coinName(top.driver.coin)} (${sym(top.driver.coin)}), ${fmtPct(top.driver.change)} in 24h, contributing ${top.driver.contribution >= 0 ? "+" : ""}${top.driver.contribution.toFixed(2)}pp of the sector move.`
+    : "";
+  insights.push({
+    tag: `${strength} rotation signal`,
+    sector: top.name,
+    title: `${top.name} is leading Solana rotation`,
+    text: `Rotation score ${fmtScore(top.score)} (${fmtPct(top.w24)} weighted 24h, ${fmtPct(top.w7)} weighted 7d) on ${top.share.toFixed(1)}% of Solana share. The move is ${breadthWord}.${driverText}`
+  });
+  const byShare = ranked.filter((s) => s.shareDelta !== null)
+    .sort((x, y) => y.shareDelta - x.shareDelta);
+  if (byShare.length >= 2) {
+    const gainer = byShare[0], loser = byShare[byShare.length - 1];
+    insights.push({
+      tag: "Share shift · approx. 24h",
+      sector: gainer.name,
+      title: `${gainer.name} is gaining share, ${loser.name} is losing it`,
+      text: `${gainer.name} share is up about ${Math.abs(gainer.shareDelta).toFixed(2)}pp in 24h (now ${gainer.share.toFixed(1)}%); ${loser.name} is down about ${Math.abs(loser.shareDelta).toFixed(2)}pp (now ${loser.share.toFixed(1)}%). Share change is approximated from market-cap-weighted 24h moves versus the whole tracked universe (${fmtPct(a.universeW24)}).`
+    });
+  }
+  if (a.breadth !== null) {
+    const regime = a.breadth >= 60 ? "risk-on breadth" : a.breadth <= 40 ? "risk-off breadth" : "split breadth";
+    insights.push({
+      tag: "Market regime",
+      sector: null,
+      title: `${a.breadth.toFixed(0)}% of Solana coins are green — ${regime}`,
+      text: `${a.breadthCount[0]} of ${a.breadthCount[1]} tracked coins with 24h data are up, while SOL is ${fmtPct(a.sol?.price_change_percentage_24h_in_currency)} and the universe is ${fmtPct(a.universeW24)} market-cap-weighted. ${bottom && bottom !== top ? `Weakest narrative: ${bottom.name} (${fmtScore(bottom.score)}, ${fmtPct(bottom.w24)} weighted 24h).` : ""}`
+    });
+  }
+  const catById = new Map((Array.isArray(categories) ? categories : []).map((c) => [c.id, c]));
+  const sectorByName = new Map(a.sectors.map((s) => [s.name, s]));
+  const gaps = GLOBAL_SECTORS.map(({ label, categoryId, sector }) => {
+    const gw = num(catById.get(categoryId)?.market_cap_change_24h);
+    const sw = sectorByName.get(sector)?.w24 ?? null;
+    if (gw === null || sw === null || Math.abs(gw) > 25) return null; // distorted global figure, skip
+    return { label, sector, gw, sw, gap: sw - gw };
+  }).filter(Boolean).sort((x, y) => y.gap - x.gap);
+  if (gaps.length) {
+    const lead = gaps[0], lag = gaps[gaps.length - 1];
+    insights.push({
+      tag: "Solana vs global",
+      sector: lead.sector,
+      title: lead.gap >= 0 ? `Solana ${lead.label} is beating its global sector` : `Solana sectors are lagging globally`,
+      text: `Biggest lead: Solana ${lead.label} ${fmtPct(lead.sw)} vs global ${lead.label} ${fmtPct(lead.gw)} (gap ${fmtPct(lead.gap)}). ${lag !== lead ? `Biggest lag: Solana ${lag.label} ${fmtPct(lag.sw)} vs global ${fmtPct(lag.gw)} (gap ${fmtPct(lag.gap)}). ` : ""}A positive gap means Solana-specific strength, not just global sector beta.`
+    });
+  }
+  return insights.map((i) => ({ ...i, copy: `${i.title}. ${i.text} — Solana Narrative Radar (live CoinGecko data, ex-stablecoins/wrapped). Not financial advice.` }));
 }
 const fmtUsd = (v) => {
   v = num(v); if (v === null) return "—";
@@ -384,6 +459,24 @@ function render(data) {
     <div class="kpi card"><div class="label">24h volume</div><div class="value">${fmtUsd(a.volume)}</div>
       <div class="delta muted">vol/mcap heat ${a.total ? (100 * a.volume / a.total).toFixed(1) + "%" : "—"} across universe</div></div>`;
 
+  const insights = buildInsights(a, data.categories);
+  document.getElementById("insights").innerHTML = insights.length
+    ? insights.map((i, idx) => `<article class="insight card" style="--sector:${i.sector ? colorOf(i.sector) : "#8a94ad"}">
+        <div class="insight-tag">${esc(i.tag)}</div>
+        <h3>${esc(i.title)}</h3>
+        <p>${esc(i.text)}</p>
+        <button type="button" class="copy-insight" data-insight="${idx}">Copy insight</button>
+      </article>`).join("")
+    : `<p class="note">Insights need sector data, which this snapshot does not have.</p>`;
+  document.querySelectorAll(".copy-insight").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const text = insights[Number(btn.dataset.insight)]?.copy || "";
+      try { await navigator.clipboard.writeText(text); btn.textContent = "Copied ✓"; }
+      catch (_) { btn.textContent = "Copy blocked — select the text"; }
+      setTimeout(() => { btn.textContent = "Copy insight"; }, 1800);
+    });
+  });
+
   const maxScore = Math.max(1, ...a.sectors.map((s) => Math.abs(s.score ?? 0)));
   document.getElementById("sectors").innerHTML = a.sectors.map((s, i) => {
     const c = colorOf(s.name);
@@ -547,4 +640,4 @@ if (typeof document !== "undefined") {
   }, 1000);
   document.getElementById("refresh").addEventListener("click", () => { countdown = AUTO_SECONDS; });
 }
-if (typeof module !== "undefined") module.exports = { analyse, buildNote, isExcluded, sectorOf, weightedChange, sectorSpark, esc, sparkSvg, fmtUsd, fmtPrice, fmtPct, fmtScore, SECTOR_MAP };
+if (typeof module !== "undefined") module.exports = { analyse, buildNote, buildInsights, isExcluded, sectorOf, weightedChange, sectorSpark, esc, sparkSvg, fmtUsd, fmtPrice, fmtPct, fmtScore, SECTOR_MAP };

@@ -2,7 +2,7 @@
 
 **Which Solana sectors are gaining share right now — and is it Solana strength or just the global sector moving?**
 
-Solana Narrative Radar turns CoinGecko market data into a sector-rotation dashboard for the Solana ecosystem: DeFi, Staking/LST, DePIN, AI, Memecoins, RWA, Payments, Infrastructure and Gaming/Consumer. For each sector it computes share of Solana market cap, market-cap-weighted 24h/7d momentum, breadth (% of coins green), volume/market-cap heat and a transparent **rotation score** — then auto-writes a market note from those exact numbers, ready for a newsletter, thread or daily recap.
+Solana Narrative Radar turns CoinGecko market data into a sector-rotation dashboard for the Solana ecosystem: DeFi, Staking/LST, DePIN, AI, Memecoins, RWA, Payments, Infrastructure and Gaming/Consumer. For each sector it computes share of Solana market cap, market-cap-weighted 24h/7d momentum, breadth (% of coins green), volume/market-cap heat and a transparent **rotation score**. On top of the tables, a **Narrative Shift** layer auto-writes plain-English insight cards from the same live numbers — who leads rotation and which coin drives it, who is gaining/losing share, the breadth regime, and where Solana beats its global sector — each copy-ready for a thread or recap, plus a full auto-written market note.
 
 Built for the Superteam Earn CoinGecko **“Long Tail: Analytics, Data & Media”** track.
 
@@ -69,6 +69,7 @@ Solana is the subject and the universe of the analysis, not a logo:
 - **Share vs momentum map** plots sector share (sqrt scale, so small sectors stay visible) against rotation score, bubble size = market cap.
 - **Sector sparklines** are market-cap-weighted indexes of member coins' 7d CoinGecko sparklines (start = 100); coins without a full 7d series are excluded from the index, not padded.
 - **Breadth** counts only coins with a reported 24h change in the denominator.
+- **Narrative-shift insights:** driver = coin contributing most percentage points to its sector's weighted 24h move; 24h share change is approximated from weighted sector vs universe moves and labelled approximate; signal strength is |rotation score| ≥ 3 strong, ≥ 1.5 moderate, else weak; distorted global category figures (>25% move, reclassification artefact) are never used for a gap.
 - The auto-written note uses only figures computed above — every sentence is traceable to a table on the page. Not financial advice.
 
 ## Project structure
@@ -81,6 +82,7 @@ app.js              data fetching, sector analysis, rendering, note generator
 DEMO_SCRIPT.md      3-minute demo video script
 SUBMISSION.md       Superteam Earn submission text
 screenshots/        dashboard screenshots for the listing
+tests/              node tests (node tests/insights.test.js)
 ```
 
 ## Attribution
